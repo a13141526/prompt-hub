@@ -1,0 +1,16 @@
+{
+  "name": "prompt-hub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "职业提示词库：多人投稿 + 自动审核入库",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node tools/build-seed.js",
+    "test": "node tools/test-audit.js",
+    "reset": "node tools/reset-test-data.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

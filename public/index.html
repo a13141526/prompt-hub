@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>职业提示词库 · 按行业查、也能自己投稿</title>
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="theme.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand-mark"><span>P</span></div>
+    <div class="brand-txt">
+      <span class="brand-name">职业提示词库</span>
+      <span class="brand-sub">PROMPT LIBRARY BY ROLE</span>
+    </div>
+    <div class="search-wrap">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="search" type="text" placeholder="搜索职业、具体任务或关键词，例如「差评回复」" autocomplete="off">
+      <button class="clear-btn" id="clearBtn" aria-label="清空">×</button>
+    </div>
+    <div class="top-actions">
+      <button class="fav-toggle" id="favToggle">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3.5l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17.5 6.6 20.4l1-6.1-4.4-4.3 6.1-.9z"/></svg>
+        <span class="lbl">收藏</span><span id="favCount">0</span>
+      </button>
+      <button class="submit-btn" id="openSubmit"><span>＋ 投稿提示词</span></button>
+    </div>
+  </div>
+</header>
+
+<main id="app">
+  <div class="empty" style="margin-top:40px"><b>正在加载词库…</b><span>如果长时间没反应，请确认服务已启动</span></div>
+</main>
+
+<div class="toast" id="toast">已复制</div>
+
+<!-- ===== 投稿弹窗 ===== -->
+<div class="modal" id="modal">
+  <div class="modal-mask" data-close></div>
+  <div class="modal-panel">
+    <div class="modal-head">
+      <div>
+        <h2>投稿一条提示词</h2>
+        <p>提交后由 AI 审核，通过即进入词库，所有人都能搜到</p>
+      </div>
+      <button class="modal-x" data-close aria-label="关闭">×</button>
+    </div>
+
+    <form class="modal-body" id="submitForm">
+      <div class="field-row">
+        <label>所属行业
+          <select id="fIndustry" required></select>
+        </label>
+        <label>所属职业
+          <select id="fRole"></select>
+        </label>
+      </div>
+
+      <label class="check"><input type="checkbox" id="fNewRole"><span>这个职业还没有，我要新建一个</span></label>
+
+      <div id="newRoleBox" class="hidden">
+        <label>新职业名称 <input id="fNewRoleName" maxlength="20" placeholder="例如：乡镇公务员"></label>
+        <label>一句话描述 <input id="fNewRoleDesc" maxlength="80" placeholder="这个岗位日常要做什么"></label>
+      </div>
+
+      <label>任务名称 <input id="fTitle" maxlength="30" required placeholder="例如：写年度工作总结"></label>
+      <label>使用场景 <input id="fScene" maxlength="60" placeholder="什么时候会用到这条提示词"></label>
+      <label>提示词正文
+        <textarea id="fPrompt" rows="10" required placeholder="你是…请帮我…&#10;要求：&#10;1. …&#10;2. …"></textarea>
+      </label>
+      <div class="counter" id="counter"><span id="charCount">0</span> 字 · 建议 150 字以上；用 {{变量}} 标出要替换的信息</div>
+      <label>标签 <input id="fTags" maxlength="60" placeholder="用逗号分隔，最多 5 个，例如：公文,汇报"></label>
+      <label>署名 <input id="fAuthor" maxlength="20" placeholder="昵称或部门，可不填"></label>
+    </form>
+
+    <div class="modal-foot">
+      <span class="form-hint" id="formHint"></span>
+      <button class="primary-btn" type="submit" form="submitForm" id="submitBtn">提交并审核</button>
+    </div>
+
+    <div class="audit-result hidden" id="auditResult"></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
