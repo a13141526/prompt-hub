@@ -337,6 +337,7 @@ function publishSubmission(lib, sub) {
     author: (sub.author || '匿名同事').trim().slice(0, 20),
     source: 'community',
     score: sub.audit ? sub.audit.score : null,
+    demo: sub.demoText ? { kind: 'text', text: sub.demoText } : null,
     createdAt: new Date().toISOString()
   };
   role.tasks.push(task);
@@ -353,6 +354,10 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2'
 };
@@ -455,6 +460,7 @@ const server = http.createServer(async (req, res) => {
         roleName: String(body.roleName || '').trim(),
         newRoleName: String(body.newRoleName || '').trim(),
         newRoleDesc: String(body.newRoleDesc || '').trim(),
+        demoText: String(body.demoText || '').trim().slice(0, 900),
         author: String(body.author || '').trim() || '匿名同事'
       };
 
