@@ -1,493 +1,616 @@
-/* 职业提示词库 · 前端 */
-const state = {
-  lib: null,
-  tasks: [],
-  q: '',
-  industry: 'all',
-  favOnly: false,
-  favs: new Set(JSON.parse(localStorage.getItem('promptlib_favs') || '[]')),
-  vars: {},
-  aiEnabled: false,
-  engine: 'rules'
-};
+/* 提示词工作台 · 前端（无框架） */
+(function () {
+  'use strict';
 
-const $app = document.getElementById('app');
-const $search = document.getElementById('search');
-const $clear = document.getElementById('clearBtn');
-const $favToggle = document.getElementById('favToggle');
-const $favCount = document.getElementById('favCount');
-const $toast = document.getElementById('toast');
-const $modal = document.getElementById('modal');
-const $form = document.getElementById('submitForm');
-const $auditResult = document.getElementById('auditResult');
-
-/* ---------- 基础工具 ---------- */
-function esc(s) {
-  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-function varsOf(prompt) {
-  const m = String(prompt).match(/\{\{([^}]+)\}\}/g) || [];
-  const out = [];
-  m.forEach(x => { const k = x.slice(2, -2).trim(); if (out.indexOf(k) === -1) out.push(k); });
-  return out;
-}
-function fillPrompt(task) {
-  const v = state.vars[task.id] || {};
-  return String(task.prompt).replace(/\{\{([^}]+)\}\}/g, (_, key) => {
-    const k = key.trim();
-    const val = (v[k] || '').trim();
-    return val || '{{' + k + '}}';
-  });
-}
-function promptHTML(task) {
-  const v = state.vars[task.id] || {};
-  let html = esc(task.prompt);
-  html = html.replace(/\{\{([^}]+)\}\}/g, (_, key) => {
-    const k = key.trim();
-    const val = (v[k] || '').trim();
-    return '<span class="ph">' + esc(val || '{{' + k + '}}') + '</span>';
-  });
-  return html.replace(/\n/g, '<br>');
-}
-function toast(msg) {
-  $toast.textContent = msg;
-  $toast.classList.add('show');
-  clearTimeout($toast._t);
-  $toast._t = setTimeout(() => $toast.classList.remove('show'), 1700);
-}
-function saveFavs() {
-  localStorage.setItem('promptlib_favs', JSON.stringify(Array.from(state.favs)));
-  $favCount.textContent = state.favs.size;
-}
-
-/* ---------- 数据 ---------- */
-async function loadLibrary() {
-  const resp = await fetch('/api/library', { cache: 'no-store' });
-  const data = await resp.json();
-  if (!data.ok) throw new Error(data.error || '加载失败');
-  state.lib = data;
-  const tasks = [];
-  data.industries.forEach(ind => ind.roles.forEach(role => role.tasks.forEach(t => {
-    tasks.push(Object.assign({}, t, {
-      industryId: ind.id, industryName: ind.name, industryIcon: ind.icon,
-      roleId: role.id, roleName: role.name, roleIcon: role.icon
-    }));
-  })));
-  state.tasks = tasks;
-  return data;
-}
-
-/* ---------- 任务卡 ---------- */
-function taskCard(t, i) {
-  const vars = varsOf(t.prompt);
-  const v = state.vars[t.id] || {};
-  let html = '<article class="task" data-tid="' + esc(t.id) + '">';
-  html += '<div class="task-head">';
-  html += '<span class="idx">' + (i + 1 < 10 ? '0' : '') + (i + 1) + '</span>';
-  html += '<span class="task-title-wrap">';
-  html += '<span class="task-title">' + esc(t.title) + (t.source === 'community' ? '<span class="badge-community">社区投稿</span>' : '') + '</span>';
-  html += '<span class="task-scene">' + esc(t.scene) + '</span>';
-  html += '</span>';
-  if (state.q.trim()) html += '<span class="role-count">' + esc(t.roleName) + '</span>';
-  html += '<button class="fav-btn' + (state.favs.has(t.id) ? ' on' : '') + '" data-fav="' + esc(t.id) + '" title="收藏"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3.5l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17.5 6.6 20.4l1-6.1-4.4-4.3 6.1-.9z"/></svg></button>';
-  html += '</div>';
-
-  if (vars.length) {
-    html += '<div class="var-row">';
-    vars.forEach(k => {
-      html += '<span class="var-field"><label>' + esc(k) + '</label><input type="text" data-var="' + esc(k) + '" value="' + esc(v[k] || '') + '" placeholder="填入' + esc(k) + '"></span>';
-    });
-    html += '</div>';
-  }
-
-  html += '<div class="prompt-box"><p class="prompt-text">' + promptHTML(t) + '</p></div>';
-  html += '<div class="task-foot"><span class="tags">' + (t.tags || []).map(g => '<span class="tag">' + esc(g) + '</span>').join('');
-  if (t.author) html += '<span class="task-author">by ' + esc(t.author) + '</span>';
-  html += '</span>';
-  html += '<button class="copy-btn" data-copy="' + esc(t.id) + '"><span>复制提示词</span></button></div>';
-  html += '</article>';
-  return html;
-}
-
-/* ---------- 首页 ---------- */
-function renderHome() {
-  if (!state.lib) return;
-  const stats = state.lib.stats || {};
-  let list = state.tasks.slice();
-  if (state.favOnly) list = list.filter(t => state.favs.has(t.id));
-  if (state.industry !== 'all') list = list.filter(t => t.industryId === state.industry);
-  if (state.q.trim()) {
-    const q = state.q.trim().toLowerCase();
-    list = list.filter(t => (t.roleName + t.title + t.scene + t.prompt + (t.tags || []).join(' ') + (t.author || '')).toLowerCase().indexOf(q) > -1);
-  }
-
-  const searching = state.q.trim().length > 0;
-
-  if (searching) {
-    let html = '<div class="section-title"><h2>搜索结果</h2><span>' + list.length + ' 条匹配「' + esc(state.q.trim()) + '」</span></div>';
-    html += list.length
-      ? '<div class="task-list">' + list.map((t, i) => taskCard(t, i)).join('') + '</div>'
-      : '<div class="empty"><b>没有找到相关提示词</b><span>换个关键词试试，比如「周报」「谈判」「差评」「公文」</span></div>';
-    $app.innerHTML = html;
-    bindTaskEvents();
-    return;
-  }
-
-  if (state.favOnly) {
-    let html = '<div class="section-title"><h2>我的收藏</h2><span>' + list.length + ' 条</span></div>';
-    html += list.length
-      ? '<div class="task-list">' + list.map((t, i) => taskCard(t, i)).join('') + '</div>'
-      : '<div class="empty"><b>还没有收藏</b><span>进入任意职业详情，点右上角 ☆ 即可收藏</span></div>';
-    $app.innerHTML = html;
-    bindTaskEvents();
-    return;
-  }
-
-  const chips = [{ id: 'all', name: '全部行业', icon: '✦' }].concat(state.lib.industries.map(i => ({ id: i.id, name: i.name, icon: i.icon })));
-  const roles = [];
-  state.lib.industries.forEach(ind => {
-    if (state.industry !== 'all' && ind.id !== state.industry) return;
-    ind.roles.forEach(r => roles.push(Object.assign({}, r, { industryName: ind.name })));
-  });
-
-  let html = '<section class="hero">';
-  html += '<span class="hero-tag"><i></i><span>覆盖 ' + (stats.industries || 0) + ' 个行业 · ' + (stats.roles || 0) + ' 个职业 · ' + (stats.tasks || 0) + ' 条提示词</span></span>';
-  html += '<h1>每个职业，<em>都有能直接抄的提示词</em></h1>';
-  html += '<p>选一个职业看具体活儿，每件事都配好一段提示词。把 {{变量}} 填上就能用。没有你那条？点右上角投稿，AI 审核通过后所有人可见。</p>';
-  html += '<div class="stat-row">';
-  html += '<span class="stat"><b>' + (stats.tasks || 0) + '</b><span>条提示词</span></span>';
-  html += '<span class="stat"><b>' + (stats.community || 0) + '</b><span>条社区投稿</span></span>';
-  html += '<span class="stat"><b>' + (stats.roles || 0) + '</b><span>个职业</span></span>';
-  html += '<span class="stat"><b>' + (stats.industries || 0) + '</b><span>个行业</span></span>';
-  html += '</div></section>';
-
-  html += '<div class="filter-bar">' + chips.map(c => '<button class="chip' + (state.industry === c.id ? ' on' : '') + '" data-ind="' + c.id + '"><span>' + c.icon + '</span><span>' + esc(c.name) + '</span></button>').join('') + '</div>';
-
-  const currentInd = state.lib.industries.filter(i => i.id === state.industry)[0];
-  html += '<div class="section-title"><h2>' + (currentInd ? esc(currentInd.name) : '全部职业') + '</h2><span>' + roles.length + ' 个职业，点开看具体任务</span></div>';
-
-  html += '<div class="role-grid">' + roles.map(r => {
-    const communityCount = (r.tasks || []).filter(t => t.source === 'community').length;
-    return '<button class="role-card" data-role="' + esc(r.id) + '">' +
-      '<span class="role-icon">' + r.icon + '</span>' +
-      '<span class="role-body"><span class="role-name">' + esc(r.name) + '</span><span class="role-desc">' + esc(r.desc) + '</span></span>' +
-      '<span class="role-count' + (communityCount ? ' new' : '') + '">' + r.tasks.length + ' 条</span>' +
-      '</button>';
-  }).join('') + '</div>';
-
-  html += '<div class="foot-note"><span>提示词为通用模板，涉及医疗、法律、金融等专业结论时请由持证人员复核。</span><span>' + (stats.tasks || 0) + ' 条 · <a href="/admin" style="color:#8a8fa3">管理台</a></span></div>';
-
-  $app.innerHTML = html;
-  bindHomeEvents();
-}
-
-/* ---------- 职业详情 ---------- */
-function findRole(roleId) {
-  let found = null;
-  state.lib.industries.forEach(ind => ind.roles.forEach(r => { if (r.id === roleId) found = { ind, role: r }; }));
-  return found;
-}
-
-function renderRole(roleId) {
-  const f = findRole(roleId);
-  if (!f) { location.hash = ''; renderHome(); return; }
-  const { ind, role } = f;
-  const tasks = role.tasks.map(t => Object.assign({}, t, {
-    industryId: ind.id, industryName: ind.name, roleId: role.id, roleName: role.name
-  }));
-
-  let html = '<button class="back-btn" id="backBtn">← 返回全部职业</button>';
-  html += '<div class="role-hero"><span class="role-icon">' + role.icon + '</span><div class="hero-meta">';
-  html += '<div class="hero-crumbs"><span>' + ind.icon + ' ' + esc(ind.name) + '</span><span>' + tasks.length + ' 个具体任务</span></div>';
-  html += '<h1>' + esc(role.name) + '</h1><p>' + esc(role.desc) + '</p></div></div>';
-  html += '<div class="task-list">' + tasks.map((t, i) => taskCard(t, i)).join('') + '</div>';
-  html += '<div class="foot-note"><span>同一个提示词换个变量就是另一个场景，常用版本建议收藏。</span><span><button class="back-btn" id="backBtn2" style="margin:0;padding:0;font-size:12px;">← 返回全部职业</button></span></div>';
-
-  $app.innerHTML = html;
-  bindTaskEvents();
-  document.getElementById('backBtn').onclick = () => { location.hash = ''; };
-  document.getElementById('backBtn2').onclick = () => { location.hash = ''; };
-}
-
-/* ---------- 事件 ---------- */
-function bindHomeEvents() {
-  $app.querySelectorAll('[data-ind]').forEach(el => {
-    el.onclick = () => { state.industry = el.getAttribute('data-ind'); renderHome(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
-  });
-  $app.querySelectorAll('[data-role]').forEach(el => {
-    el.onclick = () => { location.hash = '#/role/' + el.getAttribute('data-role'); };
-  });
-  bindTaskEvents();
-}
-
-function bindTaskEvents() {
-  $app.querySelectorAll('input[data-var]').forEach(inp => {
-    inp.oninput = () => {
-      const card = inp.closest('.task');
-      const tid = card.getAttribute('data-tid');
-      const k = inp.getAttribute('data-var');
-      state.vars[tid] = state.vars[tid] || {};
-      state.vars[tid][k] = inp.value;
-      const task = state.tasks.filter(t => t.id === tid)[0];
-      if (task) card.querySelector('.prompt-text').innerHTML = promptHTML(task);
-    };
-  });
-
-  $app.querySelectorAll('[data-copy]').forEach(btn => {
-    btn.onclick = () => {
-      const tid = btn.getAttribute('data-copy');
-      const task = state.tasks.filter(t => t.id === tid)[0];
-      if (!task) return;
-      copyText(fillPrompt(task), btn);
-    };
-  });
-
-  $app.querySelectorAll('[data-fav]').forEach(btn => {
-    btn.onclick = () => {
-      const tid = btn.getAttribute('data-fav');
-      if (state.favs.has(tid)) { state.favs.delete(tid); btn.classList.remove('on'); toast('已取消收藏'); }
-      else { state.favs.add(tid); btn.classList.add('on'); toast('已收藏'); }
-      saveFavs();
-      if (state.favOnly) renderHome();
-    };
-  });
-}
-
-function copyText(text, btn) {
-  const done = () => {
-    if (btn) {
-      const old = btn.innerHTML;
-      btn.classList.add('done');
-      btn.innerHTML = '<span>已复制 ✓</span>';
-      setTimeout(() => { btn.classList.remove('done'); btn.innerHTML = old; }, 1500);
-    }
-    toast('提示词已复制');
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
   };
-  if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
-    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
-  } else fallbackCopy(text, done);
-}
-function fallbackCopy(text, cb) {
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.style.position = 'fixed';
-  ta.style.opacity = '0';
-  document.body.appendChild(ta);
-  ta.select();
-  try { document.execCommand('copy'); } catch (e) {}
-  document.body.removeChild(ta);
-  cb();
-}
 
-/* ---------- 路由 ---------- */
-function route() {
-  if (!state.lib) return;
-  const h = location.hash;
-  if (h.indexOf('#/role/') === 0) renderRole(h.replace('#/role/', ''));
-  else renderHome();
-  window.scrollTo({ top: 0 });
-}
+  const state = { type: 'all', tag: null, q: '', onlyDemo: false };
+  let FLAT = [];
+  let LIB = null;
 
-/* ---------- 投稿 ---------- */
-const $industry = document.getElementById('fIndustry');
-const $role = document.getElementById('fRole');
-const $newRole = document.getElementById('fNewRole');
-const $newRoleBox = document.getElementById('newRoleBox');
-const $prompt = document.getElementById('fPrompt');
-const $charCount = document.getElementById('charCount');
-const $counter = document.getElementById('counter');
-const $formHint = document.getElementById('formHint');
-const $submitBtn = document.getElementById('submitBtn');
-const $modalFoot = document.querySelector('.modal-foot');
-
-function fillIndustrySelect() {
-  $industry.innerHTML = '<option value="">请选择行业</option>' + state.lib.industries.map(i => '<option value="' + i.id + '">' + esc(i.name) + '</option>').join('');
-}
-function fillRoleSelect(industryId) {
-  const ind = state.lib.industries.filter(i => i.id === industryId)[0];
-  if (!ind) { $role.innerHTML = '<option value="">先选行业</option>'; return; }
-  $role.innerHTML = '<option value="">请选择职业</option>' + ind.roles.map(r => '<option value="' + r.id + '">' + esc(r.name) + '</option>').join('');
-}
-
-function openModal() {
-  $modal.classList.add('open');
-  document.body.style.overflow = 'hidden';
-  $form.classList.remove('hidden');
-  $modalFoot.classList.remove('hidden');
-  $auditResult.classList.add('hidden');
-  $formHint.textContent = '';
-  $submitBtn.disabled = false;
-  $submitBtn.textContent = '提交并审核';
-}
-function closeModal() {
-  $modal.classList.remove('open');
-  document.body.style.overflow = '';
-}
-
-function resetForm() {
-  $form.reset();
-  $newRoleBox.classList.add('hidden');
-  $role.disabled = false;
-  $charCount.textContent = '0';
-  $counter.classList.remove('warn');
-}
-
-const STATUS_TEXT = {
-  approved: { title: '已通过审核，已进入词库', cls: 'approved' },
-  pending: { title: '已提交，等待人工复核', cls: 'pending' },
-  rejected: { title: '未通过审核', cls: 'rejected' }
-};
-
-function renderAuditResult(data, ctx) {
-  const meta = STATUS_TEXT[data.status] || STATUS_TEXT.pending;
-  const engineText = data.engine === 'model' ? 'AI 模型审核' : '本地规则审核';
-  let html = '<div class="audit-card ' + meta.cls + '">';
-  html += '<div class="audit-head">';
-  html += '<div class="audit-score">' + (data.score != null ? data.score : '—') + '</div>';
-  html += '<div><b>' + meta.title + '</b><p>' + (data.status === 'approved'
-    ? '已归入「' + esc(ctx.industryName) + ' › ' + esc(ctx.roleName) + '」，现在打开就能搜到'
-    : data.status === 'pending'
-      ? '内容基本可用，但还需要人工确认细节，管理员会在管理台处理'
-      : '以下问题需要修改后重新提交') + '</p></div>';
-  html += '</div>';
-
-  if (data.reasons && data.reasons.length) {
-    html += '<div class="audit-block"><h4>审核意见</h4><ul class="audit-list">' + data.reasons.map(r => '<li>' + esc(r) + '</li>').join('') + '</ul></div>';
-  }
-  if (data.suggestions && data.suggestions.length) {
-    const sTitle = data.status === 'approved' ? '可选优化' : '怎么改能通过';
-    html += '<div class="audit-block"><h4>' + sTitle + '</h4><ul class="audit-list">' + data.suggestions.map(r => '<li>' + esc(r) + '</li>').join('') + '</ul></div>';
-  }
-  if (!data.reasons.length && !data.suggestions.length) {
-    html += '<div class="audit-block"><h4>审核意见</h4><ul class="audit-list"><li>指令清晰、结构完整、与已有条目有差异，可以直接使用。</li></ul></div>';
-  }
-
-  html += '<div class="audit-foot">';
-  if (data.status === 'approved' && data.roleId) {
-    html += '<a class="primary-btn" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="#/role/' + esc(data.roleId) + '" data-close-result>去看看</a>';
-  }
-  html += '<button class="ghost-btn" type="button" data-again>再投一条</button>';
-  html += '<button class="ghost-btn" type="button" data-edit>返回修改</button>';
-  html += '</div>';
-  html += '<p class="audit-meta">审核引擎：' + engineText + ' · 提交编号 ' + esc(data.id) + '</p>';
-  html += '</div>';
-
-  $auditResult.innerHTML = html;
-  $auditResult.classList.remove('hidden');
-  $form.classList.add('hidden');
-  $modalFoot.classList.add('hidden');
-
-  $auditResult.querySelectorAll('[data-again]').forEach(b => b.onclick = () => { resetForm(); $auditResult.classList.add('hidden'); $form.classList.remove('hidden'); $modalFoot.classList.remove('hidden'); });
-  $auditResult.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => { $auditResult.classList.add('hidden'); $form.classList.remove('hidden'); $modalFoot.classList.remove('hidden'); });
-  $auditResult.querySelectorAll('[data-close-result]').forEach(a => a.onclick = () => { closeModal(); });
-}
-
-$form.addEventListener('submit', async e => {
-  e.preventDefault();
-  $formHint.textContent = '';
-
-  const industryId = $industry.value;
-  const roleId = $newRole.checked ? '' : $role.value;
-  const newRoleName = $newRole.checked ? document.getElementById('fNewRoleName').value.trim() : '';
-  const title = document.getElementById('fTitle').value.trim();
-  const prompt = $prompt.value.trim();
-
-  if (!industryId) return ($formHint.textContent = '请选择所属行业');
-  if (!roleId && !newRoleName) return ($formHint.textContent = '请选择职业，或勾选新建职业并填写名称');
-  if (!title) return ($formHint.textContent = '请填写任务名称');
-  if (prompt.length < 40) return ($formHint.textContent = '提示词正文太短，至少 40 字');
-
-  const ind = state.lib.industries.filter(i => i.id === industryId)[0];
-  const roleObj = !$newRole.checked ? ind.roles.filter(r => r.id === roleId)[0] : null;
-
-  $submitBtn.disabled = true;
-  $submitBtn.textContent = '审核中…';
-
-  try {
-    const resp = await fetch('/api/submissions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        industryId,
-        industryName: ind ? ind.name : '',
-        roleId,
-        roleName: roleObj ? roleObj.name : newRoleName,
-        newRoleName: $newRole.checked ? newRoleName : '',
-        newRoleDesc: $newRole.checked ? document.getElementById('fNewRoleDesc').value.trim() : '',
-        title,
-        scene: document.getElementById('fScene').value.trim(),
-        prompt,
-        tags: document.getElementById('fTags').value,
-        author: document.getElementById('fAuthor').value.trim()
-      })
+  /* ---------------- 数据 ---------------- */
+  function flatten(lib) {
+    const out = [];
+    (lib.industries || []).forEach((ind) => {
+      (ind.roles || []).forEach((role) => {
+        (role.tasks || []).forEach((t) => {
+          out.push({
+            id: t.id,
+            title: t.title || '',
+            scene: t.scene || '',
+            prompt: t.prompt || '',
+            tags: Array.isArray(t.tags) ? t.tags : [],
+            author: t.author || '',
+            source: t.source || 'seed',
+            createdAt: t.createdAt || '',
+            demo: (t.demo && (t.demo.kind === 'image' ? t.demo.image : (t.demo.output || t.demo.text))) ? t.demo : null,
+            industryId: ind.id,
+            industryName: ind.name,
+            industryIcon: ind.icon || '',
+            roleId: role.id,
+            roleName: role.name,
+            roleDesc: role.desc || ''
+          });
+        });
+      });
     });
-    const data = await resp.json();
-    if (!data.ok) throw new Error(data.error || '提交失败');
+    return out;
+  }
 
-    renderAuditResult(data, { industryName: ind ? ind.name : '', roleName: roleObj ? roleObj.name : newRoleName });
-    if (data.status === 'approved') {
-      await loadLibrary();
-      route();
-      resetForm();
+  async function boot() {
+    try {
+      const r = await fetch('/api/library', { cache: 'no-store' });
+      const data = await r.json();
+      if (!data || !data.ok) throw new Error('数据读取失败');
+      LIB = data;
+      FLAT = flatten(data);
+      renderStats();
+      renderTabs();
+      renderTagbar();
+      render();
+      fillTypeSelect();
+      applyUrl();
+    } catch (e) {
+      $('#statText').textContent = '词库暂时读不出来，请刷新重试';
+      $('#grid').innerHTML = '';
     }
-  } catch (err) {
-    $formHint.textContent = err.message || '网络异常，请稍后重试';
-  } finally {
-    $submitBtn.disabled = false;
-    $submitBtn.textContent = '提交并审核';
   }
-});
 
-document.getElementById('openSubmit').onclick = () => { fillIndustrySelect(); fillRoleSelect(''); openModal(); };
-document.querySelectorAll('[data-close]').forEach(el => el.onclick = closeModal);
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && $modal.classList.contains('open')) closeModal(); });
-
-$industry.addEventListener('change', () => fillRoleSelect($industry.value));
-$newRole.addEventListener('change', () => {
-  const on = $newRole.checked;
-  $newRoleBox.classList.toggle('hidden', !on);
-  $role.disabled = on;
-  if (on) $role.innerHTML = '<option value="">已改为新建职业</option>';
-  else fillRoleSelect($industry.value);
-});
-$prompt.addEventListener('input', () => {
-  const n = $prompt.value.trim().length;
-  $charCount.textContent = n;
-  $counter.classList.toggle('warn', n > 0 && n < 120);
-});
-
-/* ---------- 顶栏 ---------- */
-$search.addEventListener('input', () => {
-  state.q = $search.value;
-  $clear.style.display = state.q ? 'flex' : 'none';
-  if (location.hash) { location.hash = ''; renderHome(); }
-  else renderHome();
-});
-$clear.addEventListener('click', () => {
-  $search.value = ''; state.q = ''; $clear.style.display = 'none';
-  if (location.hash) location.hash = '';
-  renderHome();
-  $search.focus();
-});
-$favToggle.addEventListener('click', () => {
-  state.favOnly = !state.favOnly;
-  $favToggle.classList.toggle('on', state.favOnly);
-  state.q = ''; $search.value = ''; $clear.style.display = 'none';
-  if (location.hash) location.hash = '';
-  renderHome();
-});
-
-window.addEventListener('hashchange', route);
-
-/* ---------- 启动 ---------- */
-(async function init() {
-  try {
-    const data = await loadLibrary();
-    fillIndustrySelect();
-    saveFavs();
-    route();
-    if (location.search.indexOf('submit=1') > -1) openModal();
-  } catch (e) {
-    $app.innerHTML = '<div class="empty" style="margin-top:40px"><b>词库加载失败</b><span>' + esc(e.message) + '</span></div>';
+  /* 支持直接分享某条 / 某类：?id=aimg_1 或 ?type=design */
+  function applyUrl() {
+    const sp = new URLSearchParams(location.search);
+    const type = sp.get('type');
+    if (type && (LIB.industries || []).some((i) => i.id === type)) {
+      state.type = type;
+      renderTabs();
+      renderTagbar();
+      render();
+    }
+    const id = sp.get('id');
+    if (id) {
+      const t = FLAT.find((x) => x.id === decodeURIComponent(id));
+      if (t) setTimeout(() => openDetail(t), 80);
+    }
+    const openWhat = sp.get('open');
+    if (openWhat === 'mine') { renderMine(); open('#mineModal'); }
+    if (openWhat === 'submit') { $('#openSubmit').click(); }
   }
+
+  function renderStats() {
+    const st = LIB.stats || {};
+    const demoN = FLAT.filter((t) => t.demo).length;
+    $('#statText').innerHTML =
+      '共 <b>' + (st.tasks || FLAT.length) + '</b> 条 · <b>' + (st.industries || 0) +
+      '</b> 类工作 · <b>' + (st.roles || 0) + '</b> 个工作环节 · <b>' + demoN + '</b> 条带效果示例';
+    updateCopyStat();
+  }
+
+  function copiedCount() {
+    return Number(localStorage.getItem('ph_copied_count') || 0);
+  }
+  function bumpCopied() {
+    const n = copiedCount() + 1;
+    localStorage.setItem('ph_copied_count', String(n));
+    updateCopyStat();
+  }
+  function updateCopyStat() {
+    const n = copiedCount();
+    $('#statCopy').textContent = n > 0 ? '你已复制 ' + n + ' 次' : '你还没复制过';
+  }
+
+  /* ---------------- 顶部筛选 ---------------- */
+  function renderTabs() {
+    const box = $('#tabs');
+    box.innerHTML = '';
+    const all = el('button', 'tab' + (state.type === 'all' ? ' on' : ''));
+    all.innerHTML = '全部 <span class="n">' + FLAT.length + '</span>';
+    all.onclick = () => { state.type = 'all'; state.tag = null; renderTabs(); renderTagbar(); render(); };
+    box.appendChild(all);
+
+    (LIB.industries || []).forEach((ind) => {
+      const n = (ind.roles || []).reduce((s, r) => s + (r.tasks || []).length, 0);
+      const b = el('button', 'tab' + (state.type === ind.id ? ' on' : ''));
+      b.innerHTML = escapeHtml(ind.icon ? ind.icon + ' ' : '') + escapeHtml(ind.name) + ' <span class="n">' + n + '</span>';
+      b.onclick = () => {
+        state.type = ind.id;
+        state.tag = null;
+        renderTabs();
+        renderTagbar();
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      };
+      box.appendChild(b);
+    });
+  }
+
+  function currentPool() {
+    return state.type === 'all' ? FLAT : FLAT.filter((t) => t.industryId === state.type);
+  }
+
+  function renderTagbar() {
+    const pool = currentPool();
+    const freq = new Map();
+    pool.forEach((t) => t.tags.forEach((x) => freq.set(x, (freq.get(x) || 0) + 1)));
+    const top = [...freq.entries()].filter((x) => x[1] >= 2).sort((a, b) => b[1] - a[1]).slice(0, 16);
+    const bar = $('#tagbar');
+    bar.innerHTML = '';
+    const demoN = pool.filter((t) => t.demo).length;
+    if (demoN === 0 && !top.length) { bar.hidden = true; return; }
+    bar.hidden = false;
+    if (demoN > 0) {
+      const d = el('button', 'chiptag demo' + (state.onlyDemo ? ' on' : ''));
+      d.innerHTML = '✧ 有示例 <span class="n">' + demoN + '</span>';
+      d.onclick = () => {
+        state.onlyDemo = !state.onlyDemo;
+        renderTagbar();
+        render();
+      };
+      bar.appendChild(d);
+    }
+    top.forEach((pair) => {
+      const tag = pair[0];
+      const b = el('button', 'chiptag' + (state.tag === tag ? ' on' : ''), '#' + tag + '  ' + pair[1]);
+      b.onclick = () => {
+        state.tag = state.tag === tag ? null : tag;
+        renderTagbar();
+        render();
+      };
+      bar.appendChild(b);
+    });
+  }
+
+  /* ---------------- 卡片 ---------------- */
+  function matches(t) {
+    if (state.onlyDemo && !t.demo) return false;
+    if (state.tag && !t.tags.includes(state.tag)) return false;
+    const q = state.q.trim().toLowerCase();
+    if (!q) return true;
+    const hay = [t.title, t.scene, t.prompt, t.roleName, t.industryName, t.tags.join(' ')].join(' ').toLowerCase();
+    return hay.includes(q);
+  }
+
+  function render() {
+    const pool = currentPool().filter(matches);
+    const grid = $('#grid');
+    grid.innerHTML = '';
+    $('#empty').hidden = pool.length > 0;
+    if (!pool.length) {
+      $('#emptyText').textContent = state.q ? '没有包含「' + state.q + '」的提示词' : '这个条件下暂时没有内容';
+    }
+
+    const parts = [];
+    if (state.type !== 'all') {
+      const ind = (LIB.industries || []).find((i) => i.id === state.type);
+      if (ind) parts.push(ind.name);
+    }
+    if (state.tag) parts.push('#' + state.tag);
+    if (state.q) parts.push('「' + state.q + '」');
+    $('#resultbar').textContent = parts.length
+      ? '筛选：' + parts.join(' · ') + '，命中 ' + pool.length + ' 条'
+      : '共 ' + pool.length + ' 条提示词';
+
+    const frag = document.createDocumentFragment();
+    pool.forEach((t) => frag.appendChild(card(t)));
+    grid.appendChild(frag);
+  }
+
+  function card(t) {
+    const c = el('article', 'card');
+    const isImg = Boolean(t.demo && t.demo.kind === 'image');
+    if (isImg) {
+      const fig = el('div', 'card-thumb');
+      const img = document.createElement('img');
+      img.src = t.demo.image;
+      img.alt = t.title + ' 的效果示例';
+      img.loading = 'lazy';
+      fig.appendChild(img);
+      c.appendChild(fig);
+    }
+    const top = el('div', 'card-top');
+    top.appendChild(el('span', 'badge', t.industryName));
+    if (t.demo) top.appendChild(el('span', 'badge demo-badge', '✧ 有示例'));
+    if (t.source === 'community') top.appendChild(el('span', 'badge community', '社区投稿'));
+    top.appendChild(el('span', 'role', t.roleName));
+    c.appendChild(top);
+
+    c.appendChild(el('h3', null, t.title));
+    if (t.scene) c.appendChild(el('p', 'scene', t.scene));
+
+    const limit = isImg ? 110 : 220;
+    const pre = el('pre', 'preview', t.prompt.length > limit ? t.prompt.slice(0, limit) + '…' : t.prompt);
+    c.appendChild(pre);
+
+    if (t.tags.length) {
+      const tags = el('div', 'tags');
+      t.tags.slice(0, 4).forEach((x) => {
+        const s = el('span', 'tag', '#' + x);
+        s.onclick = (e) => {
+          e.stopPropagation();
+          state.tag = x; state.type = 'all';
+          renderTabs(); renderTagbar(); render();
+        };
+        tags.appendChild(s);
+      });
+      c.appendChild(tags);
+    }
+
+    const acts = el('div', 'card-actions');
+    const copy = el('button', 'btn btn-primary', '复制');
+    copy.onclick = (e) => { e.stopPropagation(); copyText(t.prompt); };
+    const more = el('button', 'btn btn-ghost', '看全文');
+    more.onclick = (e) => { e.stopPropagation(); openDetail(t); };
+    acts.appendChild(copy);
+    acts.appendChild(more);
+    c.appendChild(acts);
+
+    c.onclick = () => openDetail(t);
+    return c;
+  }
+
+  /* ---------------- 详情 ---------------- */
+  let current = null;
+  function openDetail(t) {
+    current = t;
+    $('#dCrumbs').textContent = t.industryName + (t.roleName ? ' / ' + t.roleName : '');
+    $('#dTitle').textContent = t.title;
+    $('#dScene').textContent = t.scene || '';
+    $('#dScene').style.display = t.scene ? '' : 'none';
+    $('#dPrompt').innerHTML = highlight(t.prompt);
+    renderDemo(t);
+    const tags = $('#dTags');
+    tags.innerHTML = '';
+    t.tags.forEach((x) => tags.appendChild(el('span', 'tag', '#' + x)));
+    $('#dBy').textContent = t.author ? '— ' + t.author + (t.source === 'community' ? '（社区投稿）' : '') : '';
+    open('#detailModal');
+  }
+
+  $('#dCopy').onclick = () => { if (current) copyText(current.prompt); };
+
+  function renderDemo(t) {
+    const box = $('#dDemo');
+    box.innerHTML = '';
+    box.hidden = !t.demo;
+    if (!t.demo) return;
+
+    const head = el('div', 'demo-head');
+    head.innerHTML = t.demo.kind === 'image'
+      ? '<b>用了会出什么图</b><span>下面这张就是用这条提示词生成的</span>'
+      : '<b>用了会出什么</b><span>左边是你给的信息，右边是 AI 按这条提示词输出的结果</span>';
+    box.appendChild(head);
+
+    if (t.demo.kind === 'image') {
+      const fig = el('figure', 'demo-fig');
+      const img = document.createElement('img');
+      img.src = t.demo.image;
+      img.alt = t.title + ' 的效果示例';
+      img.onclick = () => window.open(t.demo.image, '_blank');
+      fig.appendChild(img);
+      if (t.demo.caption) fig.appendChild(el('figcaption', null, t.demo.caption));
+      box.appendChild(fig);
+      return;
+    }
+
+    const hasIn = Boolean(t.demo.input);
+    const cols = el('div', 'demo-cols' + (hasIn ? '' : ' single'));
+    if (hasIn) {
+      const a = el('div', 'demo-col din');
+      a.appendChild(el('div', 'demo-label', '你填进去的信息'));
+      a.appendChild(el('pre', null, t.demo.input));
+      cols.appendChild(a);
+    }
+    const b = el('div', 'demo-col dout');
+    b.appendChild(el('div', 'demo-label', 'AI 输出的样子'));
+    b.appendChild(el('pre', null, t.demo.output || t.demo.text || ''));
+    cols.appendChild(b);
+    box.appendChild(cols);
+  }
+
+  function highlight(text) {
+    const esc = escapeHtml(text);
+    return esc.replace(/\{\{([^{}]+)\}\}/g, '<span class="var">{{$1}}</span>');
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      bumpCopied();
+      toast('已复制，去粘贴给 AI 吧');
+    } catch (e) {
+      toast('复制失败，长按选中文字手动复制');
+    }
+  }
+
+  /* ---------------- 弹窗基础 ---------------- */
+  function open(sel) { $(sel).hidden = false; document.body.style.overflow = 'hidden'; }
+  function close(sel) { $(sel).hidden = true; document.body.style.overflow = ''; }
+  document.querySelectorAll('.modal').forEach((m) => {
+    m.addEventListener('click', (e) => {
+      if (e.target.dataset.close) close('#' + m.id);
+    });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') document.querySelectorAll('.modal:not([hidden])').forEach((m) => close('#' + m.id));
+  });
+
+  let toastTimer = null;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 1900);
+  }
+
+  /* ---------------- 搜索 ---------------- */
+  let qTimer = null;
+  $('#q').addEventListener('input', (e) => {
+    const v = e.target.value;
+    $('#qClear').hidden = !v;
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => { state.q = v; render(); }, 120);
+  });
+  $('#qClear').onclick = () => {
+    $('#q').value = '';
+    $('#qClear').hidden = true;
+    state.q = '';
+    render();
+  };
+  $('#resetFilter').onclick = () => {
+    state.type = 'all'; state.tag = null; state.q = ''; state.onlyDemo = false;
+    $('#q').value = ''; $('#qClear').hidden = true;
+    renderTabs(); renderTagbar(); render();
+  };
+
+  /* ---------------- 投稿 ---------------- */
+  function fillTypeSelect() {
+    const sel = $('#fType');
+    sel.innerHTML = '';
+    (LIB.industries || []).forEach((ind) => {
+      const o = document.createElement('option');
+      o.value = ind.id;
+      o.textContent = ind.name;
+      sel.appendChild(o);
+    });
+    if (state.type !== 'all') sel.value = state.type;
+    fillRoleSelect();
+  }
+
+  function fillRoleSelect() {
+    const typeId = $('#fType').value;
+    const ind = (LIB.industries || []).find((i) => i.id === typeId);
+    const sel = $('#fRole');
+    sel.innerHTML = '';
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = '（不选，在下面新建）';
+    sel.appendChild(none);
+    (ind ? ind.roles : []).forEach((r) => {
+      const o = document.createElement('option');
+      o.value = r.id;
+      o.textContent = r.name;
+      sel.appendChild(o);
+    });
+  }
+  $('#fType').addEventListener('change', fillRoleSelect);
+
+  $('#openSubmit').onclick = () => {
+    if (LIB) fillTypeSelect();
+    open('#submitModal');
+  };
+
+  /* 从某条详情带出内容，改成自己的一版再投 */
+  function prefill(t) {
+    if (!LIB) return;
+    fillTypeSelect();
+    if ((LIB.industries || []).some((i) => i.id === t.industryId)) {
+      $('#fType').value = t.industryId;
+      fillRoleSelect();
+      $('#fRole').value = t.roleId || '';
+    }
+    const form = document.querySelector('#subForm');
+    form.elements['title'].value = t.title || '';
+    form.elements['scene'].value = t.scene || '';
+    form.elements['prompt'].value = t.prompt || '';
+    form.elements['tags'].value = t.tags.join(',');
+    form.elements['author'].value = '';
+    form.elements['demoText'].value = '';
+  }
+
+  $('#dRemix').onclick = () => {
+    const t = current;
+    if (!t) return;
+    close('#detailModal');
+    $('#openSubmit').click();
+    prefill(t);
+  };
+
+  $('#footSubmit').onclick = (e) => {
+    e.preventDefault();
+    $('#openSubmit').click();
+  };
+
+  $('#subForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const btn = $('#subBtn');
+    const fd = new FormData(f);
+    const typeId = fd.get('industryId');
+    const ind = (LIB.industries || []).find((i) => i.id === typeId);
+    const roleId = fd.get('roleId') || '';
+    const role = ind ? (ind.roles || []).find((r) => r.id === roleId) : null;
+
+    const body = {
+      title: String(fd.get('title') || '').trim(),
+      scene: String(fd.get('scene') || '').trim(),
+      prompt: String(fd.get('prompt') || '').trim(),
+      tags: String(fd.get('tags') || '').trim(),
+      author: String(fd.get('author') || '').trim(),
+      industryId: typeId,
+      industryName: ind ? ind.name : '',
+      roleId: roleId,
+      roleName: role ? role.name : '',
+      newRoleName: roleId ? '' : String(fd.get('newRoleName') || '').trim(),
+      demoText: String(fd.get('demoText') || '').trim()
+    };
+
+    if (!body.title || !body.prompt) return toast('标题和正文不能为空');
+    if (!body.roleId && !body.newRoleName) return toast('请选一个环节，或在下面填一个新环节');
+
+    btn.disabled = true;
+    btn.textContent = '审核中…';
+    try {
+      const r = await fetch('/api/submissions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const data = await r.json();
+      close('#submitModal');
+      if (data.ok) { saveMine(data, body); f.reset(); }
+      showResult(data, body);
+      if (data.ok && data.published) setTimeout(reload, 600);
+    } catch (err) {
+      toast('网络不太顺，稍后再试一次');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '提交审核';
+    }
+  });
+
+  function showResult(data, body) {
+    const box = $('#resBody');
+    box.innerHTML = '';
+    let title = '已收到，转人工复核';
+    let cls = 'rad-warn';
+    let sub = '';
+    if (data.status === 'approved') { title = '通过，已经进词库了'; cls = 'rad-ok'; }
+    else if (data.status === 'rejected') { title = '这次没通过'; cls = 'rad-bad'; }
+    if (!data.ok && data.error) { title = '提交失败'; cls = 'rad-bad'; sub = data.error; }
+
+    box.appendChild(el('h3', cls, title));
+    box.appendChild(el('p', 'score', sub || ('综合评分 ' + (data.score != null ? data.score : '-') + ' 分 · 审核引擎 ' + (data.engine === 'model' ? 'AI 模型' : '规则引擎'))));
+
+    const passLabel = data.status === 'approved'
+      ? '做得好的地方'
+      : (data.status === 'rejected' ? '没通过的原因' : '还差一点的地方');
+    if (data.reasons && data.reasons.length) {
+      const b = el('div', 'block');
+      b.innerHTML = '<b>' + passLabel + '</b>' + escapeHtml(data.reasons.join('；'));
+      box.appendChild(b);
+    }
+    if (data.suggestions && data.suggestions.length) {
+      const b = el('div', 'block');
+      b.innerHTML = '<b>可以再好一点</b>' + escapeHtml(data.suggestions.join('；'));
+      box.appendChild(b);
+    }
+
+    const acts = el('div', 'result-actions');
+    if (data.published) {
+      const go = el('button', 'btn btn-primary', '去看看');
+      go.onclick = () => {
+        close('#resultModal');
+        state.type = body.industryId; state.tag = null; state.q = ''; state.onlyDemo = false;
+        $('#q').value = ''; $('#qClear').hidden = true;
+        renderTabs(); renderTagbar(); render();
+      };
+      acts.appendChild(go);
+    }
+    const again = el('button', 'btn', '再投一条');
+    again.onclick = () => { close('#resultModal'); $('#openSubmit').click(); };
+    acts.appendChild(again);
+    const done = el('button', 'btn btn-ghost', '关闭');
+    done.onclick = () => close('#resultModal');
+    acts.appendChild(done);
+    box.appendChild(acts);
+
+    open('#resultModal');
+  }
+
+  /* ---------------- 我的投稿 ---------------- */  function loadMine() {
+    try { return JSON.parse(localStorage.getItem('ph_my_subs') || '[]'); } catch (e) { return []; }
+  }
+  function saveMine(data, body) {
+    const arr = loadMine();
+    arr.unshift({
+      id: data.id || '',
+      title: body.title,
+      type: body.industryName,
+      role: body.roleName || body.newRoleName,
+      status: data.status,
+      score: data.score,
+      published: Boolean(data.published),
+      time: new Date().toISOString()
+    });
+    try { localStorage.setItem('ph_my_subs', JSON.stringify(arr.slice(0, 40))); } catch (e) { /* 忽略 */ }
+  }
+  const STATUS_TEXT = {
+    approved: ['已通过', 'ok'],
+    pending: ['待复核', 'warn'],
+    rejected: ['未通过', 'bad']
+  };
+
+  function renderMine() {
+    const box = $('#mineList');
+    box.innerHTML = '';
+    const arr = loadMine();
+    if (!arr.length) {
+      box.appendChild(el('p', 'mine-empty', '还没投过。哪条提示词你用得顺手，点右上角「投稿」扔进来，别人也能用上。'));
+      return;
+    }
+    arr.forEach((it) => {
+      const row = el('div', 'mine-item');
+      const main = el('div', 'mine-main');
+      main.appendChild(el('div', 'mine-title', it.title || '（无标题）'));
+      const meta = el('div', 'mine-meta');
+      meta.textContent = [it.type, it.role, it.time ? String(it.time).slice(0, 10) : ''].filter(Boolean).join(' · ');
+      main.appendChild(meta);
+      row.appendChild(main);
+      const st = STATUS_TEXT[it.status] || ['已提交', 'warn'];
+      row.appendChild(el('span', 'mine-status ' + st[1], st[0]));
+      box.appendChild(row);
+    });
+  }
+  $('#openMine').onclick = () => { renderMine(); open('#mineModal'); };
+  $('#mineAgain').onclick = () => { close('#mineModal'); $('#openSubmit').click(); };
+
+  async function reload() {
+    try {
+      const r = await fetch('/api/library', { cache: 'no-store' });
+      const data = await r.json();
+      if (data && data.ok) {
+        LIB = data;
+        FLAT = flatten(data);
+        renderStats(); renderTabs(); renderTagbar(); render(); fillTypeSelect();
+      }
+    } catch (e) { /* 忽略 */ }
+  }
+
+  $('#toAdmin').onclick = (e) => {
+    e.preventDefault();
+    const token = window.prompt('输入管理口令');
+    if (token) location.href = '/admin?token=' + encodeURIComponent(token);
+  };
+
+  boot();
 })();
