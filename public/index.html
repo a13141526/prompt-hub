@@ -1,91 +1,150 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>职业提示词库 · 按行业查、也能自己投稿</title>
-<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap">
-<link rel="stylesheet" href="base.css">
-<link rel="stylesheet" href="theme.css">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>提示词工作台 · 按工作类型找提示词，一键复制</title>
+<meta name="description" content="按工作类型整理的 AI 提示词库，覆盖短视频、绘图、编程、电商、数据分析等场景，一键复制即用，也欢迎投稿。" />
+<link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-
 <header class="topbar">
   <div class="topbar-inner">
-    <div class="brand-mark"><span>P</span></div>
-    <div class="brand-txt">
-      <span class="brand-name">职业提示词库</span>
-      <span class="brand-sub">PROMPT LIBRARY BY ROLE</span>
+    <a class="brand" href="/">
+      <span class="brand-mark">▤</span>
+      <span class="brand-text">提示词工作台</span>
+    </a>
+    <div class="searchbox">
+      <span class="search-icon">⌕</span>
+      <input id="q" type="search" placeholder="搜工作、搜任务、搜提示词内容…" autocomplete="off" />
+      <button id="qClear" class="q-clear" title="清空" hidden>×</button>
     </div>
-    <div class="search-wrap">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="search" type="text" placeholder="搜索职业、具体任务或关键词，例如「差评回复」" autocomplete="off">
-      <button class="clear-btn" id="clearBtn" aria-label="清空">×</button>
-    </div>
-    <div class="top-actions">
-      <button class="fav-toggle" id="favToggle">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3.5l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17.5 6.6 20.4l1-6.1-4.4-4.3 6.1-.9z"/></svg>
-        <span class="lbl">收藏</span><span id="favCount">0</span>
-      </button>
-      <button class="submit-btn" id="openSubmit"><span>＋ 投稿提示词</span></button>
-    </div>
+    <button id="openMine" class="btn btn-ghost btn-mine" title="我投过的提示词">我的投稿</button>
+    <button id="openSubmit" class="btn btn-primary">投稿</button>
   </div>
+  <div class="statbar">
+    <span id="statText">正在读取词库…</span>
+    <span class="dot">·</span>
+    <span id="statCopy">你还没复制过</span>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="工作类型"></nav>
+  <div class="tagbar" id="tagbar"></div>
 </header>
 
-<main id="app">
-  <div class="empty" style="margin-top:40px"><b>正在加载词库…</b><span>如果长时间没反应，请确认服务已启动</span></div>
+<main class="main">
+  <div class="resultbar" id="resultbar"></div>
+  <section class="grid" id="grid"></section>
+  <div class="empty" id="empty" hidden>
+    <div class="empty-icon">⌕</div>
+    <p id="emptyText">没有匹配的提示词</p>
+    <button class="btn btn-ghost" id="resetFilter">清除筛选</button>
+  </div>
+  <footer class="foot">
+    <p>按工作类型整理 · 每条都能直接复制到 ChatGPT / DeepSeek / 豆包使用</p>
+    <p class="foot-dim">投稿会经过自动审核，通过后立刻进入词库。<a href="#" id="footSubmit">我有更好用的一条</a> · <a href="#" id="toAdmin">管理入口</a></p>
+  </footer>
 </main>
 
-<div class="toast" id="toast">已复制</div>
-
-<!-- ===== 投稿弹窗 ===== -->
-<div class="modal" id="modal">
-  <div class="modal-mask" data-close></div>
-  <div class="modal-panel">
-    <div class="modal-head">
-      <div>
-        <h2>投稿一条提示词</h2>
-        <p>提交后由 AI 审核，通过即进入词库，所有人都能搜到</p>
-      </div>
-      <button class="modal-x" data-close aria-label="关闭">×</button>
+<div class="modal" id="detailModal" hidden>
+  <div class="modal-mask" data-close="1"></div>
+  <div class="modal-card modal-wide" role="dialog" aria-modal="true">
+    <button class="modal-x" data-close="1" aria-label="关闭">×</button>
+    <div class="detail-head">
+      <div class="crumbs" id="dCrumbs"></div>
+      <h2 id="dTitle"></h2>
+      <p class="scene" id="dScene"></p>
     </div>
-
-    <form class="modal-body" id="submitForm">
-      <div class="field-row">
-        <label>所属行业
-          <select id="fIndustry" required></select>
-        </label>
-        <label>所属职业
-          <select id="fRole"></select>
-        </label>
-      </div>
-
-      <label class="check"><input type="checkbox" id="fNewRole"><span>这个职业还没有，我要新建一个</span></label>
-
-      <div id="newRoleBox" class="hidden">
-        <label>新职业名称 <input id="fNewRoleName" maxlength="20" placeholder="例如：乡镇公务员"></label>
-        <label>一句话描述 <input id="fNewRoleDesc" maxlength="80" placeholder="这个岗位日常要做什么"></label>
-      </div>
-
-      <label>任务名称 <input id="fTitle" maxlength="30" required placeholder="例如：写年度工作总结"></label>
-      <label>使用场景 <input id="fScene" maxlength="60" placeholder="什么时候会用到这条提示词"></label>
-      <label>提示词正文
-        <textarea id="fPrompt" rows="10" required placeholder="你是…请帮我…&#10;要求：&#10;1. …&#10;2. …"></textarea>
-      </label>
-      <div class="counter" id="counter"><span id="charCount">0</span> 字 · 建议 150 字以上；用 {{变量}} 标出要替换的信息</div>
-      <label>标签 <input id="fTags" maxlength="60" placeholder="用逗号分隔，最多 5 个，例如：公文,汇报"></label>
-      <label>署名 <input id="fAuthor" maxlength="20" placeholder="昵称或部门，可不填"></label>
-    </form>
-
-    <div class="modal-foot">
-      <span class="form-hint" id="formHint"></span>
-      <button class="primary-btn" type="submit" form="submitForm" id="submitBtn">提交并审核</button>
+    <div class="prompt-box">
+      <pre id="dPrompt"></pre>
     </div>
-
-    <div class="audit-result hidden" id="auditResult"></div>
+    <div class="demo-block" id="dDemo" hidden></div>
+    <div class="detail-meta">
+      <div class="tags" id="dTags"></div>
+      <div class="detail-actions">
+        <span class="byline" id="dBy"></span>
+        <button class="btn btn-ghost" id="dRemix">我要改一版</button>
+        <button class="btn btn-primary" id="dCopy">复制提示词</button>
+      </div>
+    </div>
+    <p class="hint">方括号里的内容是变量，复制后按自己的情况替换即可。</p>
   </div>
 </div>
 
-<script src="app.js"></script>
+<div class="modal" id="submitModal" hidden>
+  <div class="modal-mask" data-close="1"></div>
+  <div class="modal-card" role="dialog" aria-modal="true">
+    <button class="modal-x" data-close="1" aria-label="关闭">×</button>
+    <h2 class="modal-title">投稿一条提示词</h2>
+    <p class="modal-sub">先搜一下词库里有没有同款，避免重复。写清你要解决什么问题、希望 AI 输出什么格式，再贴上实际效果，通过率会高很多。</p>
+    <form id="subForm" class="form">
+      <div class="row2">
+        <label>工作类型
+          <select name="industryId" id="fType" required></select>
+        </label>
+        <label>工作环节
+          <select name="roleId" id="fRole"></select>
+        </label>
+      </div>
+      <label>或者新建一个环节（不确定就留空）
+        <input name="newRoleName" id="fNewRole" placeholder="比如：直播话术、差评处理" maxlength="20" />
+      </label>
+      <label>标题
+        <input name="title" required maxlength="40" placeholder="一句话说清这条提示词干什么" />
+      </label>
+      <label>适用场景（一句话）
+        <input name="scene" maxlength="80" placeholder="什么情况下会用到它" />
+      </label>
+      <label>提示词正文
+        <textarea name="prompt" id="fPrompt" required rows="9" placeholder="你是一名……&#10;请根据以下信息……&#10;输出格式要求……"></textarea>
+      </label>
+      <label>用出来的效果（选填，填了更容易通过）
+        <textarea name="demoText" id="fDemo" rows="4" placeholder="把 AI 实际给你的输出贴一段在这里，或者一句话说清生成出来的图长什么样。别人看到效果，才会想用这条提示词。"></textarea>
+      </label>
+      <div class="row2">
+        <label>标签（逗号分隔，最多 5 个）
+          <input name="tags" maxlength="60" placeholder="差评处理,复盘,电商" />
+        </label>
+        <label>署名（可不填）
+          <input name="author" maxlength="20" placeholder="你的昵称" />
+        </label>
+      </div>
+      <div class="modal-foot">
+        <span class="foot-note" id="subNote">提交后自动审核，通常立刻出结果</span>
+        <div class="foot-btns">
+          <button type="button" class="btn btn-ghost" data-close="1">取消</button>
+          <button type="submit" class="btn btn-primary" id="subBtn">提交审核</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal" id="mineModal" hidden>
+  <div class="modal-mask" data-close="1"></div>
+  <div class="modal-card" role="dialog" aria-modal="true">
+    <button class="modal-x" data-close="1" aria-label="关闭">×</button>
+    <h2 class="modal-title">我的投稿</h2>
+    <p class="modal-sub">这份记录存在你这台浏览器里，换设备或清缓存会丢。</p>
+    <div class="mine-list" id="mineList"></div>
+    <div class="modal-foot">
+      <span class="foot-note">通过的条目已经进词库，可以直接搜索标题找到</span>
+      <div class="foot-btns">
+        <button type="button" class="btn btn-ghost" data-close="1">关闭</button>
+        <button type="button" class="btn btn-primary" id="mineAgain">再投一条</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="resultModal" hidden>
+  <div class="modal-mask" data-close="1"></div>
+  <div class="modal-card" role="dialog" aria-modal="true">
+    <button class="modal-x" data-close="1" aria-label="关闭">×</button>
+    <div class="result" id="resBody"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<script src="/app.js"></script>
 </body>
 </html>
