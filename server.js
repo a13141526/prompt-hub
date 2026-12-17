@@ -385,6 +385,7 @@ function readBody(req) {
   });
 }
 
+/* 仅用于内存中的提交频率计数，不写入投稿记录，也不落盘 */
 function clientIp(req) {
   return (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
 }
@@ -475,8 +476,7 @@ const server = http.createServer(async (req, res) => {
         id: 'sub_' + crypto.randomBytes(6).toString('hex'),
         status: result.decision,
         audit: result,
-        createdAt: new Date().toISOString(),
-        ip: clientIp(req)
+        createdAt: new Date().toISOString()
       });
 
       let publishedTask = null;
