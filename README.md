@@ -30,7 +30,7 @@ node server.js
 | 同一局域网 / 手机访问 | http://你的内网IP:8787 |
 | 审核台 | http://localhost:8787/admin |
 
-审核台默认口令：`admin123`（线上部署时务必改掉，见第六节）
+审核台口令：本地不设环境变量时默认 `admin123`；线上已通过 Railway 的 `ADMIN_TOKEN` 变量改为自定义口令（见第六节）
 
 ## 二、改成你自己的配置
 
@@ -122,7 +122,7 @@ tools/
 
 注意事项：
 
-- 线上管理口令通过 Railway 项目的 `Variables` 里的 `ADMIN_TOKEN` 设置，默认是 `admin123`，建议尽快改掉
+- 线上管理口令由 Railway 项目 `Variables` 里的 `ADMIN_TOKEN` 决定，线上已设为自定义口令（不要写进文档或提交到仓库）
 - Railway 免费实例空闲会休眠，首次访问需要等几秒冷启动；重启后社区投稿的记录会丢失，内置的 135 条不受影响（它们写在仓库的 `data/library.json` 里）
 - 需要持久保存社区投稿时，升级到带持久磁盘的付费档，或把审核通过的条目手动写回 `library.json` 一起提交
 
