@@ -3,42 +3,149 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>审核台 · 职业提示词库</title>
+<title>审核台 · 提示词工作台</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="theme.css">
+<style>
+.admin-select{height:38px;border:1px solid var(--line);border-radius:9px;padding:0 10px;font-size:13px;background:#fff;outline:0;color:var(--ink)}
+.admin-count{font-size:12px;color:var(--muted)}
+.task-item{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:8px;display:flex;gap:12px;align-items:flex-start}
+.task-main{flex:1;min-width:0}
+.task-title{font-size:14.5px;font-weight:600;margin:0 0 3px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.task-meta{font-size:11.5px;color:var(--muted);margin-bottom:6px}
+.task-preview{font-size:12.5px;color:var(--ink-2);line-height:1.6;max-height:60px;overflow:hidden;white-space:pre-wrap}
+.task-btns{display:flex;gap:6px;flex:none}
+.mini-btn{height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:#fff;font-size:12.5px;color:var(--ink-2)}
+.mini-btn:hover{border-color:#d3d1f4;color:var(--brand)}
+.mini-btn.danger{color:#c02626}
+.mini-btn.danger:hover{border-color:#f3c9c9;background:#fff6f6}
+.tag-chip{font-size:11px;background:#f2f3fa;color:#6b7086;border-radius:5px;padding:1px 6px;font-weight:500}
+.tag-chip.demo{background:#fff4e0;color:#b45309}
+.tag-chip.community{background:#e9f9f1;color:#0f9d6e}
+.stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:18px}
+.stat-card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.stat-card .num{font-size:26px;font-weight:700;letter-spacing:-.5px}
+.stat-card .lbl{font-size:12px;color:var(--muted);margin-top:2px}
+.panel{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:14px}
+.panel h3{font-size:15px;margin:0 0 10px}
+.bar-row{display:flex;align-items:center;gap:10px;font-size:12.5px;margin:6px 0}
+.bar-row .d{width:96px;color:var(--muted);flex:none}
+.bar-row .track{display:block;flex:1;background:#f2f3fa;border-radius:6px;height:10px;overflow:hidden}
+.bar-row .fill{display:block;background:linear-gradient(90deg,#3d5afe,#7b5cf0);height:100%;border-radius:6px;min-width:2px}
+.bar-row .v{width:118px;text-align:right;color:var(--ink-2);flex:none}
+.top-row{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid #f2f3f8;font-size:13px}
+.top-row:last-child{border-bottom:0}
+.top-row .rk{width:22px;color:var(--muted);font-weight:600}
+.top-row .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.top-row .n{color:var(--muted);font-size:12px;flex:none}
+.ops-row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.sync-note{font-size:12.5px;color:var(--muted);line-height:1.7}
+#taskModal .modal-panel{overflow:hidden}
+#taskModal .modal-body{flex:1 1 auto;min-height:0}
+#tmDemoBox{display:flex;flex-direction:column;gap:12px}
+#tmDemoBox.off{display:none}
+@media (max-width:720px){ .stats-grid{grid-template-columns:repeat(2,1fr)} .task-item{flex-direction:column} .task-btns{align-self:flex-end} }
+</style>
 </head>
 <body>
 <header class="topbar">
   <div class="topbar-inner">
     <div class="brand-mark"><span>P</span></div>
     <div class="brand-txt">
-      <span class="brand-name">审核台</span>
-      <span class="brand-sub">PROMPT REVIEW CONSOLE</span>
+      <span class="brand-name">管理后台</span>
+      <span class="brand-sub">PROMPT CONSOLE</span>
     </div>
     <div style="margin-left:auto"><a href="/" class="ghost-btn" style="display:inline-flex;align-items:center;text-decoration:none;height:34px">← 回到词库</a></div>
   </div>
 </header>
 
 <div class="admin-wrap">
-  <h1 class="admin-title">投稿审核</h1>
-  <p class="admin-sub" id="adminSub">AI 审核通过的条目已自动入库；这里处理待复核和被驳回的投稿。</p>
-
   <div class="admin-bar">
     <input type="password" id="tokenInput" placeholder="管理口令" style="width:170px">
     <button class="tab on" id="loginBtn" style="height:38px">进入</button>
-    <div class="tabs" style="margin-left:auto">
-      <button class="tab on" data-status="pending">待复核</button>
-      <button class="tab" data-status="approved">已通过</button>
-      <button class="tab" data-status="rejected">已驳回</button>
-      <button class="tab" data-status="all">全部</button>
+    <div class="tabs" id="mainTabs" style="margin-left:auto">
+      <button class="tab on" data-sec="subs">投稿审核</button>
+      <button class="tab" data-sec="tasks">词条管理</button>
+      <button class="tab" data-sec="stats">数据看板</button>
     </div>
   </div>
 
-  <div id="list"><div class="empty-box">输入管理口令后查看投稿</div></div>
+  <section id="secSubs">
+    <h1 class="admin-title">投稿审核</h1>
+    <p class="admin-sub" id="adminSub">审核通过的条目已自动入库；这里处理待复核和被驳回的投稿。</p>
+    <div class="admin-bar" style="margin-bottom:14px">
+      <div class="tabs">
+        <button class="tab on" data-status="pending">待复核</button>
+        <button class="tab" data-status="approved">已通过</button>
+        <button class="tab" data-status="rejected">已驳回</button>
+        <button class="tab" data-status="all">全部</button>
+      </div>
+    </div>
+    <div id="list"><div class="empty-box">输入管理口令后查看投稿</div></div>
+  </section>
+
+  <section id="secTasks" hidden>
+    <h1 class="admin-title">词条管理</h1>
+    <p class="admin-sub">可以搜索、编辑、删除或新增词库条目。改动会立刻生效；配置了 GitHub 同步时会自动提交回仓库。</p>
+    <div class="admin-bar">
+      <input id="taskSearch" placeholder="搜标题 / 内容 / id" style="flex:1;min-width:160px">
+      <select id="taskInd" class="admin-select"></select>
+      <span id="taskCount" class="admin-count"></span>
+      <button class="ok-btn" id="newTaskBtn" style="height:38px;padding:0 16px">+ 新增词条</button>
+    </div>
+    <div id="taskList"><div class="empty-box">输入管理口令后查看词条</div></div>
+  </section>
+
+  <section id="secStats" hidden>
+    <h1 class="admin-title">数据看板</h1>
+    <p class="admin-sub">只统计匿名次数（页面访问、复制、查看详情），不记录 IP 和个人身份。线上免费实例重启后计数会归零，词库和投稿审核不受影响。</p>
+    <div id="statsBox"><div class="empty-box">输入管理口令后查看数据</div></div>
+  </section>
 </div>
 
-<div class="toast" id="toast">已复制</div>
+<div class="modal" id="taskModal">
+  <div class="modal-mask" data-close="1"></div>
+  <div class="modal-panel" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div><h2 id="tmTitle">编辑词条</h2><p id="tmSub"></p></div>
+      <button class="modal-x" data-close="1" aria-label="关闭" style="height:32px">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="field-row">
+        <label>工作类型<select id="tmInd"></select></label>
+        <label>工作环节<select id="tmRole"></select></label>
+      </div>
+      <label>标题<input id="tmTitleInput" maxlength="60"></label>
+      <label>适用场景<input id="tmScene" maxlength="200"></label>
+      <label>提示词正文<textarea id="tmPrompt" rows="8"></textarea></label>
+      <div class="field-row">
+        <label>标签（逗号分隔）<input id="tmTags"></label>
+        <label>署名<input id="tmAuthor" maxlength="20"></label>
+      </div>
+      <label>效果示例
+        <select id="tmDemoMode">
+          <option value="keep">保持原样</option>
+          <option value="set">填写 / 修改为文字示例</option>
+          <option value="clear">清除示例</option>
+        </select>
+      </label>
+      <div id="tmDemoBox" class="off">
+        <label>示例输入（用户填进去的信息）<textarea id="tmDemoInput" rows="3"></textarea></label>
+        <label>示例输出（AI 输出的样子）<textarea id="tmDemoOutput" rows="5"></textarea></label>
+      </div>
+      <p class="admin-count" id="tmDemoNote"></p>
+    </div>
+    <div class="modal-foot">
+      <span class="form-hint" id="tmHint"></span>
+      <button class="ghost-btn" data-close="1" type="button">取消</button>
+      <button class="primary-btn" id="tmSave" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast">已保存</div>
 <script src="admin.js"></script>
 </body>
 </html>
