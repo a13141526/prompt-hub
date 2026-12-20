@@ -10,9 +10,41 @@
     return n;
   };
 
-  const state = { type: 'all', tag: null, q: '', onlyDemo: false };
+  const state = { type: 'all', tag: null, q: '', onlyDemo: false, onlyFav: false, sort: 'default' };
   let FLAT = [];
   let LIB = null;
+  let current = null;      // 当前打开的详情
+  let fillVals = {};       // 详情里填的变量
+  const NEW_MS = 14 * 24 * 3600 * 1000;
+
+  /* ---------------- 收藏（存在本机浏览器） ---------------- */
+  function loadFavs() {
+    try { return new Set(JSON.parse(localStorage.getItem('ph_favs') || '[]')); } catch (e) { return new Set(); }
+  }
+  let favs = loadFavs();
+  function saveFavs() {
+    try { localStorage.setItem('ph_favs', JSON.stringify([...favs])); } catch (e) { /* 忽略 */ }
+  }
+  function toggleFav(id) {
+    if (favs.has(id)) { favs.delete(id); }
+    else { favs.add(id); toast('已收藏，点顶部「★ 我的收藏」可以只看收藏的'); }
+    saveFavs();
+    renderTagbar();
+    render();
+    if (current && current.id === id) syncDetailFav();
+  }
+
+  /* ---------------- 匿名计数（不发送任何身份信息） ---------------- */
+  function hit(t, id) {
+    try {
+      const body = JSON.stringify(id ? { t: t, id: id } : { t: t });
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/hit', new Blob([body], { type: 'application/json' }));
+      } else {
+        fetch('/api/hit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true }).catch(() => {});
+      }
+    } catch (e) { /* 忽略 */ }
+  }
 
   /* ---------------- 数据 ---------------- */
   function flatten(lib) {
@@ -50,6 +82,7 @@
       if (!data || !data.ok) throw new Error('数据读取失败');
       LIB = data;
       FLAT = flatten(data);
+      hit('view');
       renderStats();
       renderTabs();
       renderTagbar();
@@ -141,8 +174,19 @@
     const bar = $('#tagbar');
     bar.innerHTML = '';
     const demoN = pool.filter((t) => t.demo).length;
-    if (demoN === 0 && !top.length) { bar.hidden = true; return; }
+    if (favs.size === 0 && demoN === 0 && !top.length) { bar.hidden = true; return; }
     bar.hidden = false;
+
+    if (favs.size > 0) {
+      const f = el('button', 'chiptag fav' + (state.onlyFav ? ' on' : ''));
+      f.innerHTML = '★ 我的收藏 <span class="n">' + favs.size + '</span>';
+      f.onclick = () => {
+        state.onlyFav = !state.onlyFav;
+        renderTagbar();
+        render();
+      };
+      bar.appendChild(f);
+    }
     if (demoN > 0) {
       const d = el('button', 'chiptag demo' + (state.onlyDemo ? ' on' : ''));
       d.innerHTML = '✧ 有示例 <span class="n">' + demoN + '</span>';
@@ -168,6 +212,7 @@
   /* ---------------- 卡片 ---------------- */
   function matches(t) {
     if (state.onlyDemo && !t.demo) return false;
+    if (state.onlyFav && !favs.has(t.id)) return false;
     if (state.tag && !t.tags.includes(state.tag)) return false;
     const q = state.q.trim().toLowerCase();
     if (!q) return true;
@@ -175,8 +220,21 @@
     return hay.includes(q);
   }
 
+  function sortPool(list) {
+    const arr = list.slice();
+    if (state.sort === 'demo') arr.sort((a, b) => (b.demo ? 1 : 0) - (a.demo ? 1 : 0));
+    else if (state.sort === 'newest') arr.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return arr;
+  }
+
+  function isNew(t) {
+    if (!t.createdAt) return false;
+    const ts = new Date(t.createdAt).getTime();
+    return !isNaN(ts) && (Date.now() - ts) < NEW_MS;
+  }
+
   function render() {
-    const pool = currentPool().filter(matches);
+    const pool = sortPool(currentPool().filter(matches));
     const grid = $('#grid');
     grid.innerHTML = '';
     $('#empty').hidden = pool.length > 0;
@@ -189,9 +247,11 @@
       const ind = (LIB.industries || []).find((i) => i.id === state.type);
       if (ind) parts.push(ind.name);
     }
+    if (state.onlyFav) parts.push('只看收藏');
+    if (state.onlyDemo) parts.push('有示例');
     if (state.tag) parts.push('#' + state.tag);
     if (state.q) parts.push('「' + state.q + '」');
-    $('#resultbar').textContent = parts.length
+    $('#resultText').textContent = parts.length
       ? '筛选：' + parts.join(' · ') + '，命中 ' + pool.length + ' 条'
       : '共 ' + pool.length + ' 条提示词';
 
@@ -214,9 +274,18 @@
     }
     const top = el('div', 'card-top');
     top.appendChild(el('span', 'badge', t.industryName));
+    if (isNew(t)) top.appendChild(el('span', 'badge new-badge', '新'));
     if (t.demo) top.appendChild(el('span', 'badge demo-badge', '✧ 有示例'));
     if (t.source === 'community') top.appendChild(el('span', 'badge community', '社区投稿'));
     top.appendChild(el('span', 'role', t.roleName));
+
+    const fav = el('button', 'fav-btn' + (favs.has(t.id) ? ' on' : ''), favs.has(t.id) ? '★' : '☆');
+    fav.type = 'button';
+    fav.title = favs.has(t.id) ? '取消收藏' : '收藏';
+    fav.setAttribute('aria-label', fav.title);
+    fav.setAttribute('aria-pressed', favs.has(t.id) ? 'true' : 'false');
+    fav.onclick = (e) => { e.stopPropagation(); toggleFav(t.id); };
+    top.appendChild(fav);
     c.appendChild(top);
 
     c.appendChild(el('h3', null, t.title));
@@ -242,7 +311,7 @@
 
     const acts = el('div', 'card-actions');
     const copy = el('button', 'btn btn-primary', '复制');
-    copy.onclick = (e) => { e.stopPropagation(); copyText(t.prompt); };
+    copy.onclick = (e) => { e.stopPropagation(); copyText(t.prompt, t.id); };
     const more = el('button', 'btn btn-ghost', '看全文');
     more.onclick = (e) => { e.stopPropagation(); openDetail(t); };
     acts.appendChild(copy);
@@ -253,24 +322,115 @@
     return c;
   }
 
+  /* ---------------- 变量填空 ---------------- */
+  function promptVars(prompt) {
+    const out = [];
+    const re = /\{\{([^{}]+)\}\}/g;
+    let m;
+    while ((m = re.exec(prompt))) {
+      const k = m[1];
+      if (!out.includes(k)) out.push(k);
+    }
+    return out;
+  }
+  function fillPrompt(tpl, vals) {
+    return tpl.replace(/\{\{([^{}]+)\}\}/g, (s, k) => (vals[k] && vals[k].trim()) ? vals[k].trim() : s);
+  }
+  function renderPrompt() {
+    if (!current) return;
+    const tpl = current.prompt;
+    const re = /\{\{([^{}]+)\}\}/g;
+    let html = '', last = 0, m;
+    while ((m = re.exec(tpl))) {
+      html += escapeHtml(tpl.slice(last, m.index));
+      const k = m[1];
+      const v = fillVals[k];
+      if (v && v.trim()) html += '<span class="var-filled">' + escapeHtml(v.trim()) + '</span>';
+      else html += '<span class="var">{{' + escapeHtml(k) + '}}</span>';
+      last = m.index + m[0].length;
+    }
+    html += escapeHtml(tpl.slice(last));
+    $('#dPrompt').innerHTML = html;
+  }
+  function buildFill(t) {
+    const box = $('#dFill');
+    box.innerHTML = '';
+    const vars = promptVars(t.prompt).slice(0, 24);
+    box.hidden = vars.length === 0;
+    if (!vars.length) return;
+
+    const head = el('div', 'fill-head');
+    const tip = el('div');
+    tip.innerHTML = '<b>填空直接用</b> <span>把下面几项换成你的内容，提示词会自动替换</span>';
+    head.appendChild(tip);
+    const clr = el('button', 'fill-reset', '清空');
+    clr.type = 'button';
+    clr.onclick = () => {
+      fillVals = {};
+      box.querySelectorAll('input').forEach((i) => { i.value = ''; });
+      renderPrompt();
+    };
+    head.appendChild(clr);
+    box.appendChild(head);
+
+    const grid = el('div', 'fill-grid');
+    vars.forEach((k) => {
+      const lab = el('label', 'fill-field');
+      lab.appendChild(el('span', null, k));
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.maxLength = 140;
+      inp.placeholder = '填' + k;
+      inp.value = fillVals[k] || '';
+      inp.addEventListener('input', () => { fillVals[k] = inp.value; renderPrompt(); });
+      lab.appendChild(inp);
+      grid.appendChild(lab);
+    });
+    box.appendChild(grid);
+  }
+
   /* ---------------- 详情 ---------------- */
-  let current = null;
   function openDetail(t) {
     current = t;
+    fillVals = {};
     $('#dCrumbs').textContent = t.industryName + (t.roleName ? ' / ' + t.roleName : '');
     $('#dTitle').textContent = t.title;
     $('#dScene').textContent = t.scene || '';
     $('#dScene').style.display = t.scene ? '' : 'none';
-    $('#dPrompt').innerHTML = highlight(t.prompt);
+    buildFill(t);
+    renderPrompt();
     renderDemo(t);
     const tags = $('#dTags');
     tags.innerHTML = '';
     t.tags.forEach((x) => tags.appendChild(el('span', 'tag', '#' + x)));
     $('#dBy').textContent = t.author ? '— ' + t.author + (t.source === 'community' ? '（社区投稿）' : '') : '';
+    syncDetailFav();
     open('#detailModal');
+    hit('detail', t.id);
   }
 
-  $('#dCopy').onclick = () => { if (current) copyText(current.prompt); };
+  function syncDetailFav() {
+    const btn = $('#dFav');
+    const on = Boolean(current && favs.has(current.id));
+    btn.textContent = on ? '★ 已收藏' : '☆ 收藏';
+    btn.classList.toggle('on', on);
+  }
+  $('#dFav').onclick = () => { if (current) toggleFav(current.id); };
+
+  $('#dCopy').onclick = () => {
+    if (!current) return;
+    const filled = Object.keys(fillVals).some((k) => fillVals[k] && fillVals[k].trim());
+    const text = fillPrompt(current.prompt, fillVals);
+    copyText(text, current.id, filled ? '已复制（已代入你填的内容）' : null);
+  };
+
+  $('#dLink').onclick = async () => {
+    if (!current) return;
+    const url = location.origin + '/?id=' + encodeURIComponent(current.id);
+    const ok = await copyRaw(url);
+    if (ok) toast('链接已复制，发给别人能直接打开这条');
+    else toast('复制失败，请手动复制地址栏链接');
+  };
 
   function renderDemo(t) {
     const box = $('#dDemo');
@@ -311,16 +471,11 @@
     box.appendChild(cols);
   }
 
-  function highlight(text) {
-    const esc = escapeHtml(text);
-    return esc.replace(/\{\{([^{}]+)\}\}/g, '<span class="var">{{$1}}</span>');
-  }
-
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
 
-  async function copyText(text) {
+  async function copyRaw(text) {
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(text);
@@ -334,11 +489,16 @@
         document.execCommand('copy');
         document.body.removeChild(ta);
       }
-      bumpCopied();
-      toast('已复制，去粘贴给 AI 吧');
-    } catch (e) {
-      toast('复制失败，长按选中文字手动复制');
-    }
+      return true;
+    } catch (e) { return false; }
+  }
+
+  async function copyText(text, id, msg) {
+    const ok = await copyRaw(text);
+    if (!ok) { toast('复制失败，长按选中文字手动复制'); return; }
+    bumpCopied();
+    hit('copy', id);
+    toast(msg || '已复制，去粘贴给 AI 吧');
   }
 
   /* ---------------- 弹窗基础 ---------------- */
@@ -359,10 +519,10 @@
     t.textContent = msg;
     t.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { t.hidden = true; }, 1900);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 2200);
   }
 
-  /* ---------------- 搜索 ---------------- */
+  /* ---------------- 搜索 / 排序 ---------------- */
   let qTimer = null;
   $('#q').addEventListener('input', (e) => {
     const v = e.target.value;
@@ -376,8 +536,9 @@
     state.q = '';
     render();
   };
+  $('#sort').addEventListener('change', (e) => { state.sort = e.target.value; render(); });
   $('#resetFilter').onclick = () => {
-    state.type = 'all'; state.tag = null; state.q = ''; state.onlyDemo = false;
+    state.type = 'all'; state.tag = null; state.q = ''; state.onlyDemo = false; state.onlyFav = false;
     $('#q').value = ''; $('#qClear').hidden = true;
     renderTabs(); renderTagbar(); render();
   };
@@ -530,7 +691,7 @@
       const go = el('button', 'btn btn-primary', '去看看');
       go.onclick = () => {
         close('#resultModal');
-        state.type = body.industryId; state.tag = null; state.q = ''; state.onlyDemo = false;
+        state.type = body.industryId; state.tag = null; state.q = ''; state.onlyDemo = false; state.onlyFav = false;
         $('#q').value = ''; $('#qClear').hidden = true;
         renderTabs(); renderTagbar(); render();
       };
@@ -547,7 +708,8 @@
     open('#resultModal');
   }
 
-  /* ---------------- 我的投稿 ---------------- */  function loadMine() {
+  /* ---------------- 我的投稿 ---------------- */
+  function loadMine() {
     try { return JSON.parse(localStorage.getItem('ph_my_subs') || '[]'); } catch (e) { return []; }
   }
   function saveMine(data, body) {
