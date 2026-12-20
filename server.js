@@ -1,17 +1,21 @@
 /**
- * 职业提示词库 · 全栈服务
+ * 提示词工作台 · 全栈服务
  * 零依赖：只用 Node 内置模块（Node 18+）
  *
  *  - 静态页面：public/
- *  - 词库数据：data/library.json
+ *  - 词库数据：data/industries/*.json（一个工作类型一个文件；没有该目录时回退 data/library.json；data/industries-gz/*.b64 为压缩分片）
  *  - 投稿记录：data/submissions.json
+ *  - 访问统计：data/stats.json（只记次数与条目 id，不记 IP）
  *  - AI 审核：配置 AI_API_KEY 走模型；未配置时使用内置规则审核引擎（仍可全自动）
+ *  - 词库持久化：配置 GITHUB_TOKEN 后，审核通过 / 审核台改词条会自动把对应分片提交回 GitHub
  */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const zlib = require('zlib');
+const { asset } = require('./tools/assets');
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -19,12 +23,18 @@ const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'admin123';
 const AI_BASE_URL = (process.env.AI_BASE_URL || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/+$/, '');
 const AI_API_KEY = process.env.AI_API_KEY || '';
 const AI_MODEL = process.env.AI_MODEL || 'doubao-seed-1-6-250615';
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
+const GITHUB_REPO = process.env.GITHUB_REPO || 'a13141526/prompt-hub';
+const GITHUB_BRANCH = process.env.GITHUB_BRANCH || 'main';
 
 const ROOT = __dirname;
 const PUBLIC_DIR = process.env.PUBLIC_DIR ? path.resolve(process.env.PUBLIC_DIR) : path.join(ROOT, 'public');
 const DATA_DIR = path.join(ROOT, 'data');
 const LIBRARY_FILE = path.join(DATA_DIR, 'library.json');
+const SHARD_DIR = path.join(DATA_DIR, 'industries');
+const SHARD_GZ_DIR = path.join(DATA_DIR, 'industries-gz'); // 压缩分片（首次部署用；一旦存在同 id 的明文分片，以明文为准）
 const SUBMISSION_FILE = path.join(DATA_DIR, 'submissions.json');
+const STATS_FILE = path.join(DATA_DIR, 'stats.json');
 
 /* ------------------------------------------------------------------ */
 /* 存取                                                                */
@@ -35,22 +45,98 @@ function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return fallback; }
 }
 
-function writeJson(file, data) {
+function writeFileAtomic(file, text) {
   ensureDir(path.dirname(file));
   const tmp = file + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  fs.writeFileSync(tmp, text, 'utf8');
   fs.renameSync(tmp, file);
 }
 
+function writeJson(file, data) {
+  writeFileAtomic(file, JSON.stringify(data, null, 2));
+}
+
+let shardIndex = [];      // [{ file, id }]
+let libraryMode = 'shards'; // 'shards' | 'json'
+
+function loadGzShard(file) {
+  try {
+    const raw = fs.readFileSync(file, 'utf8').trim();
+    const json = zlib.gunzipSync(Buffer.from(raw, 'base64')).toString('utf8');
+    const ind = JSON.parse(json);
+    return ind && ind.id && Array.isArray(ind.roles) ? ind : null;
+  } catch (e) { return null; }
+}
+
 function loadLibrary() {
+  const hasPlain = fs.existsSync(SHARD_DIR);
+  const hasGz = fs.existsSync(SHARD_GZ_DIR);
+  if (hasPlain || hasGz) {
+    libraryMode = 'shards';
+    shardIndex = [];
+    const plainFiles = hasPlain ? fs.readdirSync(SHARD_DIR).filter(f => /\.json$/i.test(f)).sort() : [];
+    const industries = [];
+    const plainIds = new Set();
+    let updated = 0;
+    plainFiles.forEach(f => {
+      const ind = readJson(path.join(SHARD_DIR, f), null);
+      if (ind && ind.id && Array.isArray(ind.roles)) {
+        industries.push(ind);
+        shardIndex.push({ file: f, id: ind.id });
+        plainIds.add(ind.id);
+      }
+      try { updated = Math.max(updated, fs.statSync(path.join(SHARD_DIR, f)).mtimeMs); } catch (e) {}
+    });
+    if (hasGz) {
+      const gzFiles = fs.readdirSync(SHARD_GZ_DIR).filter(f => /\.b64$/i.test(f)).sort();
+      gzFiles.forEach(f => {
+        const ind = loadGzShard(path.join(SHARD_GZ_DIR, f));
+        if (!ind || plainIds.has(ind.id)) return;
+        industries.push(ind);
+        shardIndex.push({ file: f.replace(/\.b64$/i, ''), id: ind.id });
+        try { updated = Math.max(updated, fs.statSync(path.join(SHARD_GZ_DIR, f)).mtimeMs); } catch (e) {}
+      });
+    }
+    if (industries.length) return { industries, updatedAt: new Date(updated || Date.now()).toISOString() };
+  }
+  libraryMode = 'json';
   const lib = readJson(LIBRARY_FILE, null);
-  if (!lib || !Array.isArray(lib.industries)) throw new Error('data/library.json 缺失或损坏，请先运行 npm run seed');
+  if (!lib || !Array.isArray(lib.industries)) throw new Error('data/industries 或 data/library.json 缺失或损坏');
   return lib;
 }
-function saveLibrary(lib) {
+
+/* 保存词库。touchedIds：本次改动涉及的行业 id；传了才会触发 GitHub 同步 */
+function saveLibrary(lib, touchedIds) {
   lib.updatedAt = new Date().toISOString();
-  writeJson(LIBRARY_FILE, lib);
+  const touched = [].concat(touchedIds || []).filter(Boolean);
+  if (libraryMode !== 'shards') {
+    writeJson(LIBRARY_FILE, lib);
+    return [];
+  }
+  ensureDir(SHARD_DIR);
+  const files = [];
+  lib.industries.forEach((ind, i) => {
+    let rec = shardIndex.find(s => s.id === ind.id);
+    if (!rec) {
+      const base = String(i + 1).padStart(2, '0') + '-' + String(ind.id).replace(/[^a-zA-Z0-9_-]/g, '') + '.json';
+      let name = base, n = 1;
+      while (fs.existsSync(path.join(SHARD_DIR, name))) { n++; name = base.replace(/\.json$/, '-' + n + '.json'); }
+      rec = { file: name, id: ind.id };
+      shardIndex.push(rec);
+    }
+    const text = JSON.stringify(ind);
+    writeFileAtomic(path.join(SHARD_DIR, rec.file), text);
+    if (!touched.length || touched.includes(ind.id)) files.push({ file: 'data/industries/' + rec.file, text, id: ind.id });
+  });
+  // 删除已被移除的行业分片
+  shardIndex = shardIndex.filter(s => {
+    if (lib.industries.some(i => i.id === s.id)) return true;
+    try { fs.unlinkSync(path.join(SHARD_DIR, s.file)); } catch (e) {}
+    return false;
+  });
+  return touched.length ? files : [];
 }
+
 function loadSubmissions() { return readJson(SUBMISSION_FILE, { items: [] }); }
 function saveSubmissions(db) { writeJson(SUBMISSION_FILE, db); }
 
@@ -58,6 +144,103 @@ function allTasks(lib) {
   const out = [];
   lib.industries.forEach(ind => ind.roles.forEach(role => role.tasks.forEach(t => out.push(Object.assign({ industryId: ind.id, industryName: ind.name, roleId: role.id, roleName: role.name }, t)))));
   return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* GitHub 回写（词库持久化）                                           */
+/* ------------------------------------------------------------------ */
+const syncState = { enabled: Boolean(GITHUB_TOKEN), last: null };
+
+async function ghPutFile(relPath, text, message) {
+  if (!GITHUB_TOKEN) { const e = new Error('未配置 GITHUB_TOKEN'); e.skipped = true; throw e; }
+  const api = 'https://api.github.com/repos/' + GITHUB_REPO + '/contents/' + relPath;
+  const headers = {
+    Authorization: 'Bearer ' + GITHUB_TOKEN,
+    'User-Agent': 'prompt-hub-sync',
+    Accept: 'application/vnd.github+json',
+    'Content-Type': 'application/json'
+  };
+  let sha = null;
+  const g = await fetch(api, { headers });
+  if (g.ok) { const j = await g.json(); sha = j.sha; }
+  else if (g.status !== 404) throw new Error('读取远端文件失败 HTTP ' + g.status);
+  const body = { message, content: Buffer.from(text, 'utf8').toString('base64'), branch: GITHUB_BRANCH };
+  if (sha) body.sha = sha;
+  const put = await fetch(api, { method: 'PUT', headers, body: JSON.stringify(body) });
+  if (!put.ok) throw new Error('提交失败 HTTP ' + put.status + ' ' + (await put.text()).slice(0, 120));
+}
+
+/* files: [{file, text, id}]；串行执行，失败只记录不抛出 */
+let syncChain = Promise.resolve();
+function syncFiles(files) {
+  if (!GITHUB_TOKEN || !files || !files.length) return Promise.resolve(syncState.last);
+  files.forEach(f => {
+    syncChain = syncChain.then(async () => {
+      try {
+        await ghPutFile(f.file, f.text, 'data: 词库更新 · ' + f.id);
+        syncState.last = { at: new Date().toISOString(), ok: true, file: f.file, error: null };
+        console.log('[sync] ok', f.file);
+      } catch (e) {
+        syncState.last = { at: new Date().toISOString(), ok: false, file: f.file, error: e.message };
+        console.warn('[sync] fail', f.file, e.message);
+      }
+    });
+  });
+  return syncChain;
+}
+
+function syncInfo() {
+  return { enabled: Boolean(GITHUB_TOKEN), repo: GITHUB_TOKEN ? GITHUB_REPO : null, branch: GITHUB_BRANCH, last: syncState.last };
+}
+
+/* ------------------------------------------------------------------ */
+/* 访问统计（只记次数与条目 id，不记 IP、不记身份）                     */
+/* ------------------------------------------------------------------ */
+const stats = readJson(STATS_FILE, null) || { days: {}, items: {}, total: { view: 0, copy: 0, detail: 0 } };
+if (!stats.days) stats.days = {};
+if (!stats.items) stats.items = {};
+if (!stats.total) stats.total = { view: 0, copy: 0, detail: 0 };
+let statsTimer = null;
+
+function todayKey() {
+  const d = new Date(Date.now() + 8 * 3600 * 1000); // 固定按北京时间切日
+  return d.toISOString().slice(0, 10);
+}
+function saveStatsSoon() {
+  if (statsTimer) return;
+  statsTimer = setTimeout(() => {
+    statsTimer = null;
+    try { writeJson(STATS_FILE, stats); } catch (e) { /* 忽略 */ }
+  }, 1500);
+}
+function bumpStat(t, id) {
+  if (!['view', 'copy', 'detail'].includes(t)) return;
+  const day = todayKey();
+  if (!stats.days[day]) stats.days[day] = { view: 0, copy: 0, detail: 0 };
+  stats.days[day][t] = (stats.days[day][t] || 0) + 1;
+  stats.total[t] = (stats.total[t] || 0) + 1;
+  if (id && (t === 'copy' || t === 'detail')) {
+    const key = String(id).slice(0, 60);
+    if (!stats.items[key]) stats.items[key] = { copy: 0, detail: 0 };
+    stats.items[key][t] = (stats.items[key][t] || 0) + 1;
+  }
+  const keys = Object.keys(stats.days).sort();
+  while (keys.length > 90) delete stats.days[keys.shift()];
+  saveStatsSoon();
+}
+
+function statsSnapshot(lib) {
+  const day = todayKey();
+  const today = Object.assign({ view: 0, copy: 0, detail: 0 }, stats.days[day] || {});
+  const days = Object.keys(stats.days).sort().slice(-14).map(d => Object.assign({ date: d, view: 0, copy: 0, detail: 0 }, stats.days[d]));
+  const titles = {};
+  allTasks(lib).forEach(t => { titles[t.id] = { title: t.title, industryName: t.industryName }; });
+  const top = Object.keys(stats.items)
+    .map(id => Object.assign({ id, title: (titles[id] || {}).title || '（已下线或未知条目）', industryName: (titles[id] || {}).industryName || '', copy: 0, detail: 0 }, stats.items[id]))
+    .filter(x => titles[x.id])
+    .sort((a, b) => (b.copy - a.copy) || (b.detail - a.detail))
+    .slice(0, 12);
+  return { today: Object.assign({ date: day }, today), total: stats.total, days, top };
 }
 
 /* ------------------------------------------------------------------ */
@@ -238,7 +421,8 @@ async function modelAudit(sub, lib) {
     '使用场景：' + sub.scene,
     '标签：' + (sub.tags || []).join('、'),
     '提示词正文：',
-    sub.prompt
+    sub.prompt,
+    '投稿人附的效果说明：' + (sub.demoText || '（未填写）')
   ].join('\n');
 
   const body = {
@@ -319,7 +503,7 @@ function publishSubmission(lib, sub) {
       id: 'role_' + Date.now(),
       name: sub.newRoleName,
       icon: sub.newRoleIcon || '🧩',
-      desc: sub.newRoleDesc || (role ? role.desc : ''),
+      desc: sub.newRoleDesc || '',
       tasks: []
     };
     industry.roles.push(role);
@@ -359,6 +543,9 @@ const MIME = {
   '.webp': 'image/webp',
   '.gif': 'image/gif',
   '.ico': 'image/x-icon',
+  '.xml': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.woff2': 'font/woff2'
 };
 
@@ -400,11 +587,84 @@ function rateLimit(ip, max, windowMs) {
   return true;
 }
 
-function serveStatic(req, res, pathname) {
+function adminOk(req, url) {
+  const token = req.headers['x-admin-token'] || url.searchParams.get('token');
+  return token === ADMIN_TOKEN;
+}
+
+function escAttr(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function baseUrl(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:' + PORT).split(',')[0].trim();
+  return proto + '://' + host;
+}
+
+/* 按 ?id= / ?type= 生成分享标题、描述与预览图 */
+function buildMeta(req, url) {
+  const base = baseUrl(req);
+  let title = '提示词工作台 · 按工作类型找提示词，一键复制';
+  let desc = '按工作类型整理的 AI 提示词库，覆盖短视频、绘图、编程、电商、求职、数据分析等场景，一键复制即用，也欢迎投稿。';
+  try {
+    const lib = loadLibrary();
+    const type = url.searchParams.get('type');
+    const id = url.searchParams.get('id');
+    if (id) {
+      const t = allTasks(lib).find(x => x.id === id);
+      if (t) {
+        title = t.title + ' · ' + t.industryName + '提示词 | 提示词工作台';
+        desc = ((t.scene ? t.scene + ' ' : '') + t.prompt.replace(/\s+/g, ' ')).slice(0, 110);
+      }
+    } else if (type) {
+      const ind = lib.industries.find(i => i.id === type);
+      if (ind) {
+        const n = ind.roles.reduce((s, r) => s + r.tasks.length, 0);
+        title = ind.name + '提示词 · ' + n + ' 条可直接复制 | 提示词工作台';
+        desc = '收录 ' + n + ' 条「' + ind.name + '」提示词，覆盖' + ind.roles.slice(0, 4).map(r => r.name).join('、') + '等工作环节，复制粘贴就能用。';
+      }
+    }
+  } catch (e) { /* 用默认文案 */ }
+  return { title, desc, image: base + '/og-cover.png', url: base + '/' + (url.search || '') };
+}
+
+function sitemapXml(req) {
+  const base = baseUrl(req);
+  const lib = loadLibrary();
+  const urls = [base + '/'];
+  lib.industries.forEach(ind => {
+    urls.push(base + '/?type=' + encodeURIComponent(ind.id));
+    ind.roles.forEach(r => r.tasks.forEach(t => urls.push(base + '/?id=' + encodeURIComponent(t.id))));
+  });
+  const body = urls.map(u => '  <url><loc>' + u.replace(/&/g, '&amp;') + '</loc></url>').join('\n');
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + body + '\n</urlset>\n';
+}
+
+function serveStatic(req, res, pathname, url) {
   let rel = pathname === '/' ? '/index.html' : pathname;
   if (rel === '/admin' || rel === '/admin/') rel = '/admin.html';
   const filePath = path.join(PUBLIC_DIR, path.normalize(rel).replace(/^(\.\.[\/\\])+/, ''));
   if (!filePath.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end('forbidden'); return; }
+
+  if (path.extname(filePath).toLowerCase() === '.html') {
+    fs.readFile(filePath, 'utf8', (err, html) => {
+      if (err) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('404 not found'); return; }
+      let out = html;
+      if (rel === '/index.html') {
+        const m = buildMeta(req, url);
+        out = out
+          .replace(/__META_TITLE__/g, escAttr(m.title))
+          .replace(/__META_DESC__/g, escAttr(m.desc))
+          .replace(/__META_IMAGE__/g, escAttr(m.image))
+          .replace(/__META_URL__/g, escAttr(m.url));
+      }
+      res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
+      res.end(out);
+    });
+    return;
+  }
+
   fs.readFile(filePath, (err, buf) => {
     if (err) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -425,6 +685,24 @@ const server = http.createServer(async (req, res) => {
   const pathname = decodeURIComponent(url.pathname);
 
   try {
+    /* ---------- 运行时生成的图标 / 封面 / manifest ---------- */
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const a = asset(pathname.slice(1));
+      if (a) {
+        res.writeHead(200, { 'Content-Type': a.type, 'Cache-Control': 'public, max-age=86400' });
+        return res.end(req.method === 'HEAD' ? undefined : a.buf);
+      }
+    }
+
+    if (pathname === '/sitemap.xml' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': MIME['.xml'], 'Cache-Control': 'public, max-age=3600' });
+      return res.end(sitemapXml(req));
+    }
+    if (pathname === '/robots.txt' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': MIME['.txt'], 'Cache-Control': 'public, max-age=3600' });
+      return res.end('User-agent: *\nAllow: /\nSitemap: ' + baseUrl(req) + '/sitemap.xml\n');
+    }
+
     if (pathname === '/api/library' && req.method === 'GET') {
       const lib = loadLibrary();
       const tasks = allTasks(lib);
@@ -435,7 +713,8 @@ const server = http.createServer(async (req, res) => {
           industries: lib.industries.length,
           roles: lib.industries.reduce((a, i) => a + i.roles.length, 0),
           tasks: tasks.length,
-          community: tasks.filter(t => t.source === 'community').length
+          community: tasks.filter(t => t.source === 'community').length,
+          demos: tasks.filter(t => t.demo).length
         },
         updatedAt: lib.updatedAt
       });
@@ -443,6 +722,13 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/config' && req.method === 'GET') {
       return sendJson(res, 200, { ok: true, aiEnabled: Boolean(AI_API_KEY), engine: AI_API_KEY ? 'model' : 'rules', model: AI_API_KEY ? AI_MODEL : null });
+    }
+
+    /* 访问 / 复制 / 查看详情 计数（不含任何身份信息） */
+    if (pathname === '/api/hit' && req.method === 'POST') {
+      const body = await readBody(req);
+      bumpStat(String(body.t || ''), body.id ? String(body.id) : null);
+      return sendJson(res, 200, { ok: true });
     }
 
     if (pathname === '/api/submissions' && req.method === 'POST') {
@@ -466,8 +752,8 @@ const server = http.createServer(async (req, res) => {
       };
 
       if (!sub.title || !sub.prompt) return sendJson(res, 400, { ok: false, error: '标题和提示词正文不能为空' });
-      if (!sub.industryId) return sendJson(res, 400, { ok: false, error: '请选择所属行业' });
-      if (!sub.roleId && !sub.newRoleName) return sendJson(res, 400, { ok: false, error: '请选择所属职业，或填写新职业名称' });
+      if (!sub.industryId) return sendJson(res, 400, { ok: false, error: '请选择所属工作类型' });
+      if (!sub.roleId && !sub.newRoleName) return sendJson(res, 400, { ok: false, error: '请选择所属工作环节，或填写新环节名称' });
 
       const lib = loadLibrary();
       const result = await audit(sub, lib);
@@ -487,7 +773,8 @@ const server = http.createServer(async (req, res) => {
           record.publishedTaskId = publishedTask.id;
           record.publishedRoleId = published.roleId;
           record.publishedAt = new Date().toISOString();
-          saveLibrary(lib);
+          const files = saveLibrary(lib, [published.industryId]);
+          await syncFiles(files);
         }
       }
 
@@ -510,9 +797,9 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    /* ---------- 审核台：投稿 ---------- */
     if (pathname === '/api/admin/submissions' && req.method === 'GET') {
-      const token = req.headers['x-admin-token'] || url.searchParams.get('token');
-      if (token !== ADMIN_TOKEN) return sendJson(res, 401, { ok: false, error: '管理口令不正确' });
+      if (!adminOk(req, url)) return sendJson(res, 401, { ok: false, error: '管理口令不正确' });
       const db = loadSubmissions();
       const status = url.searchParams.get('status') || 'all';
       const items = status === 'all' ? db.items : db.items.filter(i => i.status === status);
@@ -520,8 +807,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/admin/decision' && req.method === 'POST') {
-      const token = req.headers['x-admin-token'] || url.searchParams.get('token');
-      if (token !== ADMIN_TOKEN) return sendJson(res, 401, { ok: false, error: '管理口令不正确' });
+      if (!adminOk(req, url)) return sendJson(res, 401, { ok: false, error: '管理口令不正确' });
       const body = await readBody(req);
       const id = String(body.id || '');
       const action = String(body.action || '');
@@ -535,14 +821,15 @@ const server = http.createServer(async (req, res) => {
         if (record.publishedTaskId) return sendJson(res, 409, { ok: false, error: '这条投稿已经入库了' });
         const lib = loadLibrary();
         const published = publishSubmission(lib, record);
-        if (!published) return sendJson(res, 400, { ok: false, error: '入库失败：归属行业或职业不存在' });
+        if (!published) return sendJson(res, 400, { ok: false, error: '入库失败：归属工作类型或环节不存在' });
         record.status = 'approved';
         record.publishedTaskId = published.task.id;
         record.publishedRoleId = published.roleId;
         record.publishedAt = new Date().toISOString();
         record.reviewedBy = 'admin';
         record.reviewNote = String(body.note || '');
-        saveLibrary(lib);
+        const files = saveLibrary(lib, [published.industryId]);
+        await syncFiles(files);
       } else {
         record.status = 'rejected';
         record.reviewedBy = 'admin';
@@ -550,16 +837,160 @@ const server = http.createServer(async (req, res) => {
       }
       record.reviewedAt = new Date().toISOString();
       saveSubmissions(db);
-      return sendJson(res, 200, { ok: true, status: record.status });
+      return sendJson(res, 200, { ok: true, status: record.status, sync: syncInfo() });
+    }
+
+    /* ---------- 审核台：词条管理 ---------- */
+    if (pathname === '/api/admin/tasks' && req.method === 'GET') {
+      if (!adminOk(req, url)) return sendJson(res, 401, { ok: false, error: '管理口令不正确' });
+      const lib = loadLibrary();
+      const items = allTasks(lib).map(t => ({
+        id: t.id, industryId: t.industryId, industryName: t.industryName, roleId: t.roleId, roleName: t.roleName,
+        title: t.title, scene: t.scene || '', prompt: t.prompt, tags: t.tags || [], author: t.author || '',
+        source: t.source || 'seed', createdAt: t.createdAt || '', hasDemo: Boolean(t.demo),
+        demoKind: t.demo ? t.demo.kind : null, demoInput: t.demo && t.demo.kind === 'text' ? (t.demo.input || '') : '',
+        demoOutput: t.demo && t.demo.kind === 'text' ? (t.demo.output || t.demo.text || '') : (t.demo && t.demo.kind === 'image' ? t.demo.image : ''),
+        score: t.score != null ? t.score : null
+      }));
+      return sendJson(res, 200, { ok: true, total: items.length, items, sync: syncInfo() });
+    }
+
+    if (pathname === '/api/admin/task' && req.method === 'POST') {
+      if (!adminOk(req, url)) return sendJson(res, 401, { ok: false, error: '管理口令不正确' });
+      const body = await readBody(req);
+      const action = String(body.action || 'save');
+      const lib = loadLibrary();
+      const touched = [];
+
+      if (action === 'delete') {
+        const id = String(body.id || '');
+        let removed = null;
+        for (const ind of lib.industries) {
+          for (const role of ind.roles) {
+            const k = role.tasks.findIndex(t => t.id === id);
+            if (k >= 0) { removed = role.tasks.splice(k, 1)[0]; touched.push(ind.id); break; }
+          }
+          if (removed) break;
+        }
+        if (!removed) return sendJson(res, 404, { ok: false, error: '词条不存在' });
+        const files = saveLibrary(lib, touched);
+        await syncFiles(files);
+        return sendJson(res, 200, { ok: true, action: 'delete', id, title: removed.title, sync: syncInfo() });
+      }
+
+      const title = String(body.title || '').trim().slice(0, 60);
+      const scene = String(body.scene || '').trim().slice(0, 200);
+      const prompt = String(body.prompt || '').trim();
+      const tags = (Array.isArray(body.tags) ? body.tags : String(body.tags || '').split(/[,，、\s]+/)).map(s => String(s).trim()).filter(Boolean).slice(0, 6);
+      let wantInd = body.industryId, wantRole = body.roleId;
+      if (action !== 'create' && (!wantInd || !wantRole)) {
+        const id0 = String(body.id || '');
+        for (const ind of lib.industries) {
+          const role = ind.roles.find(r => r.tasks.some(t => t.id === id0));
+          if (role) { wantInd = ind.id; wantRole = role.id; break; }
+        }
+      }
+      const toInd = lib.industries.find(i => i.id === wantInd);
+      const toRole = toInd && toInd.roles.find(r => r.id === wantRole);
+      if (!title || !prompt) return sendJson(res, 400, { ok: false, error: '标题和提示词不能为空' });
+      if (!toInd || !toRole) return sendJson(res, 400, { ok: false, error: '请选择有效的工作类型和环节' });
+      const demoMode = String(body.demoMode || 'keep');
+      const demoInput = String(body.demoInput || '').trim().slice(0, 400);
+      const demoOutput = String(body.demoOutput || '').trim().slice(0, 1500);
+      if (demoMode === 'set' && !demoOutput) return sendJson(res, 400, { ok: false, error: '选择「填写文字示例」时，示例输出不能为空' });
+
+      if (action === 'create') {
+        const id = 'a_' + toRole.id + '_' + crypto.randomBytes(3).toString('hex');
+        const task = {
+          id, title, scene, prompt, tags,
+          author: String(body.author || '').trim().slice(0, 20) || '官方示例',
+          source: 'seed', createdAt: new Date().toISOString()
+        };
+        if (demoMode === 'set') task.demo = { kind: 'text', input: demoInput, output: demoOutput };
+        toRole.tasks.push(task);
+        const files = saveLibrary(lib, [toInd.id]);
+        await syncFiles(files);
+        return sendJson(res, 200, { ok: true, action: 'create', id, sync: syncInfo() });
+      }
+
+      const id = String(body.id || '');
+      let found = null, srcInd = null, srcRole = null;
+      for (const ind of lib.industries) {
+        for (const role of ind.roles) {
+          const t = role.tasks.find(x => x.id === id);
+          if (t) { found = t; srcInd = ind; srcRole = role; break; }
+        }
+        if (found) break;
+      }
+      if (!found) return sendJson(res, 404, { ok: false, error: '词条不存在' });
+
+      if (srcInd.id !== toInd.id || srcRole.id !== toRole.id) {
+        const k = srcRole.tasks.findIndex(x => x.id === id);
+        srcRole.tasks.splice(k, 1);
+        toRole.tasks.push(found);
+        touched.push(srcInd.id, toInd.id);
+      } else {
+        touched.push(toInd.id);
+      }
+
+      found.title = title;
+      found.scene = scene;
+      found.prompt = prompt;
+      found.tags = tags;
+      if (body.author != null) found.author = String(body.author).trim().slice(0, 20) || found.author;
+      if (body.createdAt) { const d = new Date(body.createdAt); if (!isNaN(d.getTime())) found.createdAt = d.toISOString(); }
+      if (demoMode === 'clear') found.demo = null;
+      else if (demoMode === 'set') found.demo = { kind: 'text', input: demoInput, output: demoOutput };
+
+      const files = saveLibrary(lib, Array.from(new Set(touched)));
+      await syncFiles(files);
+      return sendJson(res, 200, { ok: true, action: 'save', id, sync: syncInfo() });
+    }
+
+    /* ---------- 审核台：数据看板 / 导出 / 同步 ---------- */
+    if (pathname === '/api/admin/stats' && req.method === 'GET') {
+      if (!adminOk(req, url)) return sendJson(res, 401, { ok: false, error: '管理口令不正确' });
+      const lib = loadLibrary();
+      const db = loadSubmissions();
+      return sendJson(res, 200, {
+        ok: true,
+        stats: statsSnapshot(lib),
+        submissions: { total: db.items.length, pending: db.items.filter(i => i.status === 'pending').length, approved: db.items.filter(i => i.status === 'approved').length },
+        sync: syncInfo(),
+        library: { mode: libraryMode, industries: lib.industries.length, tasks: allTasks(lib).length, updatedAt: lib.updatedAt }
+      });
+    }
+
+    if (pathname === '/api/admin/export' && req.method === 'GET') {
+      if (!adminOk(req, url)) return sendJson(res, 401, { ok: false, error: '管理口令不正确' });
+      const lib = loadLibrary();
+      const db = loadSubmissions();
+      return sendJson(res, 200, { ok: true, exportedAt: new Date().toISOString(), library: { industries: lib.industries }, submissions: db.items });
+    }
+
+    if (pathname === '/api/admin/sync' && req.method === 'POST') {
+      if (!adminOk(req, url)) return sendJson(res, 401, { ok: false, error: '管理口令不正确' });
+      if (!GITHUB_TOKEN) return sendJson(res, 200, { ok: false, error: '还没配置 GITHUB_TOKEN，暂时只能保存在当前服务器上（可先用「导出备份」手动保存）' });
+      const lib = loadLibrary();
+      const files = shardIndex.map(s => {
+        const ind = lib.industries.find(i => i.id === s.id);
+        return ind ? { file: 'data/industries/' + s.file, text: JSON.stringify(ind), id: s.id } : null;
+      }).filter(Boolean);
+      const results = [];
+      for (const f of files) {
+        try { await ghPutFile(f.file, f.text, 'data: 同步词库 · ' + f.id); results.push({ ok: true, file: f.file }); }
+        catch (e) { results.push({ ok: false, file: f.file, error: e.message }); }
+      }
+      const failed = results.filter(r => !r.ok);
+      syncState.last = { at: new Date().toISOString(), ok: !failed.length, file: files.length + ' 个分片', error: failed.length ? failed[0].error : null };
+      return sendJson(res, 200, { ok: !failed.length, count: results.length, failed: failed.length, error: failed.length ? failed[0].error : null, sync: syncInfo() });
     }
 
     if (pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, uptime: process.uptime(), ai: Boolean(AI_API_KEY) });
+      return sendJson(res, 200, { ok: true, uptime: process.uptime(), ai: Boolean(AI_API_KEY), sync: Boolean(GITHUB_TOKEN) });
     }
 
-    if (pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
-
-    if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, pathname);
+    if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, pathname, url);
 
     res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('method not allowed');
@@ -588,6 +1019,7 @@ if (require.main === module) {
     lanAddresses().forEach(ip => console.log('  LAN:     http://' + ip + ':' + PORT));
     console.log('  admin:   http://localhost:' + PORT + '/admin   (token: ' + ADMIN_TOKEN + ')');
     console.log('  audit:   ' + (AI_API_KEY ? 'AI model (' + AI_MODEL + ')' : 'built-in rule engine (set AI_API_KEY to use a model)'));
+    console.log('  sync:    ' + (GITHUB_TOKEN ? 'GitHub ' + GITHUB_REPO + ' @ ' + GITHUB_BRANCH : 'off (set GITHUB_TOKEN to persist library changes)'));
     console.log('');
   });
 }
