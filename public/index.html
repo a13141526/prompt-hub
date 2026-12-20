@@ -3,8 +3,21 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>提示词工作台 · 按工作类型找提示词，一键复制</title>
-<meta name="description" content="按工作类型整理的 AI 提示词库，覆盖短视频、绘图、编程、电商、数据分析等场景，一键复制即用，也欢迎投稿。" />
+<title>__META_TITLE__</title>
+<meta name="description" content="__META_DESC__" />
+<link rel="canonical" href="__META_URL__" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="提示词工作台" />
+<meta property="og:title" content="__META_TITLE__" />
+<meta property="og:description" content="__META_DESC__" />
+<meta property="og:image" content="__META_IMAGE__" />
+<meta property="og:url" content="__META_URL__" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="theme-color" content="#3d5afe" />
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="icon" href="/favicon.ico" sizes="any" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="manifest" href="/site.webmanifest" />
 <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -32,7 +45,16 @@
 </header>
 
 <main class="main">
-  <div class="resultbar" id="resultbar"></div>
+  <div class="resultbar" id="resultbar">
+    <span id="resultText"></span>
+    <label class="sortbox">排序
+      <select id="sort" aria-label="排序方式">
+        <option value="default">默认</option>
+        <option value="demo">有示例优先</option>
+        <option value="newest">最近更新</option>
+      </select>
+    </label>
+  </div>
   <section class="grid" id="grid"></section>
   <div class="empty" id="empty" hidden>
     <div class="empty-icon">⌕</div>
@@ -54,6 +76,7 @@
       <h2 id="dTitle"></h2>
       <p class="scene" id="dScene"></p>
     </div>
+    <div class="fill-block" id="dFill" hidden></div>
     <div class="prompt-box">
       <pre id="dPrompt"></pre>
     </div>
@@ -62,11 +85,13 @@
       <div class="tags" id="dTags"></div>
       <div class="detail-actions">
         <span class="byline" id="dBy"></span>
-        <button class="btn btn-ghost" id="dRemix">我要改一版</button>
+        <button class="btn btn-ghost btn-sm" id="dFav">☆ 收藏</button>
+        <button class="btn btn-ghost btn-sm" id="dLink">复制链接</button>
+        <button class="btn btn-ghost btn-sm" id="dRemix">我要改一版</button>
         <button class="btn btn-primary" id="dCopy">复制提示词</button>
       </div>
     </div>
-    <p class="hint">方括号里的内容是变量，复制后按自己的情况替换即可。</p>
+    <p class="hint">蓝色高亮的是变量：在上面填好你的内容，提示词会自动替换成你的版本；不填则保持原样，也能直接复制。</p>
   </div>
 </div>
 
